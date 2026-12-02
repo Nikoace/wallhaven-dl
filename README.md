@@ -1,5 +1,7 @@
 # wallhaven-dl
 
+[![CI](https://github.com/Nikoace/wallhaven-dl/actions/workflows/ci.yml/badge.svg)](https://github.com/Nikoace/wallhaven-dl/actions/workflows/ci.yml)
+
 A fast, lightweight Wallhaven wallpaper downloader & dynamic wallpaper switcher written in Rust, tailored for **Hyprland** (`awww` / `swww` / `hyprpaper`) and **Kitty** terminal graphics preview.
 
 ## Features
@@ -59,4 +61,14 @@ wallhaven-dl --nsfw -Rp -n 6
 
 # Force English messages
 wallhaven-dl --lang en -n 3 -p
+```
+
+## CI & Releases
+
+Every push / PR to `main` runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and a locked release build. The resulting Linux x86_64 binary is uploaded as a workflow artifact.
+
+Pushing a `v*` tag additionally publishes a GitHub Release with the binary attached:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
 ```

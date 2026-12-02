@@ -339,10 +339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ref key_to_save) = args.save_key {
         let key_path = save_api_key_securely(key_to_save)?;
         let path_str = key_path.display().to_string();
-        println!(
-            "[OK] {}",
-            I18n::fmt(&tr.key_saved, &[("path", &path_str)])
-        );
+        println!("[OK] {}", I18n::fmt(&tr.key_saved, &[("path", &path_str)]));
         return Ok(());
     }
 
@@ -366,10 +363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out_dir = args.output.unwrap_or_else(default_wallpaper_dir);
     fs::create_dir_all(&out_dir)?;
 
-    let effective_api_key = args
-        .api_key
-        .clone()
-        .or_else(load_saved_api_key);
+    let effective_api_key = args.api_key.clone().or_else(load_saved_api_key);
 
     let effective_sorting = if args.random {
         "random".to_string()
@@ -592,10 +586,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let err_str = e.to_string();
                         eprintln!(
                             "[ERR] {}",
-                            I18n::fmt(
-                                &tr.download_failed,
-                                &[("id", &item.id), ("err", &err_str)]
-                            )
+                            I18n::fmt(&tr.download_failed, &[("id", &item.id), ("err", &err_str)])
                         );
                     }
                 }
@@ -667,10 +658,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let err_str = e.to_string();
                 eprintln!(
                     "[ERR] {}",
-                    I18n::fmt(
-                        &tr.download_failed,
-                        &[("id", &item.id), ("err", &err_str)]
-                    )
+                    I18n::fmt(&tr.download_failed, &[("id", &item.id), ("err", &err_str)])
                 );
             }
         }
