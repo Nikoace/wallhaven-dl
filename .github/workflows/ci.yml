@@ -19,16 +19,17 @@ jobs:
     name: Lint, test & build
     runs-on: ubuntu-latest
     steps:
+      # All third-party actions are pinned to immutable commit SHAs.
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache cargo registry and build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -43,7 +44,7 @@ jobs:
         run: cargo build --release --locked
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wallhaven-dl-linux-x86_64
           path: target/release/wallhaven-dl
@@ -58,16 +59,20 @@ jobs:
       contents: write
     steps:
       - name: Download binary artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: wallhaven-dl-linux-x86_64
           path: dist
 
-      - name: Ensure binary is executable
-        run: chmod +x dist/wallhaven-dl
+      - name: Prepare release asset
+        run: |
+          chmod +x dist/wallhaven-dl
+          mv dist/wallhaven-dl dist/wallhaven-dl-linux-x86_64
 
+      # Uses the preinstalled GitHub CLI instead of a third-party action that
+      # would otherwise hold contents:write on this repository.
       - name: Create release with binary
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/wallhaven-dl
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/wallhaven-dl-linux-x86_64 --generate-notes
