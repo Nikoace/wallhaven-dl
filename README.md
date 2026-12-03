@@ -2,16 +2,17 @@
 
 [![CI](https://github.com/Nikoace/wallhaven-dl/actions/workflows/ci.yml/badge.svg)](https://github.com/Nikoace/wallhaven-dl/actions/workflows/ci.yml)
 
-A fast, lightweight Wallhaven wallpaper downloader & dynamic wallpaper switcher written in Rust, tailored for **Hyprland** (`awww` / `swww` / `hyprpaper`) and **Kitty** terminal graphics preview.
+A fast, lightweight Wallhaven wallpaper downloader & dynamic wallpaper switcher written in Rust, tailored for **Hyprland** (`awww` / `swww` / `hyprpaper` / custom command) and **Kitty** terminal graphics preview.
 
 ## Features
 
-- **Tokyo Night Mode (`-T`)**: One-flag filter for dark/night-city aesthetics matching Tokyo Night desktops.
-- **In-Terminal HD Image Preview (`-p`)**: Render thumbnails directly inside **Kitty** terminal via `kitten icat` and interactively pick wallpapers to download or apply.
-- **Instant Hyprland Apply (`-a`)**: Smooth transition animation via `awww` / `swww`, with automatic desktop notifications.
-- **Concurrency & Debounce Lock**: Single-instance PID lock and atomic `.part` file writes prevent duplicate downloads when spamming keybinds.
-- **Sketchy & NSFW Support (`--sketchy` / `--nsfw`)**: Persistent local API key storage (`-k`) with `0600` file permissions.
-- **i18n**: English and Simplified Chinese messages (auto-detected, or forced with `--lang en|zh`). All Rust source files are pure ASCII.
+- **System Theme Color Matching (`-T` / `--match-theme`)**: Automatically extracts the active color palette from your desktop/terminal theme (`WALLHAVEN_THEME_COLOR`, Omarchy, Kitty, Hyprland, Pywal/Wallust, Waybar), snaps it to the closest Wallhaven official palette color, and ranks candidates by color similarity. Composes freely with `-q`.
+- **Custom Blocklist (`--block-id` / `--block-tag` / `--exclude` / preview `b<N>`)**: Block unwanted wallpaper IDs (filtered client-side & in offline local mode) and unwanted tags/keywords (injected server-side via Wallhaven `-tag` syntax). Persisted cleanly in `$XDG_CONFIG_HOME/wallhaven-dl/blocklist.toml` and merged with `[blocklist]` in `config.toml`.
+- **In-Terminal HD Image Preview (`-p`)**: Concurrently prefetches thumbnails into a private XDG cache (`0700`/`0600`), renders them inside **Kitty** via `kitten icat` with clickable OSC 8 links, marks `[saved]` items, and supports interactive selection (`1 3`, `1,3`, `1-3`, `a1`, `all`), instant blocking (`b1`), and pagination (`n` / `p` / `r`).
+- **Auto-Pagination & Parallel Downloads**: Automatically paginates across pages (respecting `meta.last_page` and `meta.seed`) to fulfill `-n` new wallpapers, downloading in bounded parallel workers with atomic `.part` writes.
+- **Instant Hyprland Apply (`-a`) & Offline Rollback (`--local` / `--prev`)**: Supports `awww`, `swww`, `hyprpaper`, custom `--apply-cmd`, per-monitor `--monitor`, history rollback (`--prev`), and offline random local switching (`--local`).
+- **Persistent Config (`config.toml`) & Scripting (`--json` / `--dry-run` / `-Q`)**: Configure defaults once in `$XDG_CONFIG_HOME/wallhaven-dl/config.toml` (`CLI > Env > Config > Default`), or output structured JSON for `rofi` / `fuzzel` / `waybar`.
+- **Secure Auth, Proxy & i18n**: API keys stored with enforced `0600` permissions (`-k -` reads from stdin) and sent via `X-API-Key` header; automatic `HTTP_PROXY` / `HTTPS_PROXY` support; English and Simplified Chinese messages (`--lang en|zh`).
 
 ## Installation
 
@@ -23,52 +24,111 @@ cargo install --path . --root ~/.local --force
 
 | Short | Long | Description |
 | :--- | :--- | :--- |
-| `-p` | `--preview` | Preview thumbnails in Kitty and select interactively |
-| `-a` | `--apply` | Apply the downloaded wallpaper to Hyprland immediately |
+| `-p` | `--preview` | Preview thumbnails in Kitty with interactive selection, pagination & blocking |
+| `-a` | `--apply` | Apply the downloaded wallpaper immediately |
 | `-q` | `--query <Q>` | Search keyword |
-| `-n` | `--limit <N>` | Number of wallpapers to fetch/preview (default: 5) |
+| `-n` | `--limit <N>` | Number of wallpapers to fetch/preview (default: 5, >= 1) |
 | `-R` | `--random` | Random mode shortcut |
-| `-T` | `--tokyo-night` / `--tn` | Tokyo Night dark/night-city preset |
-| `-k` | `--set-key` / `--save-key` | Save API key persistently and exit (no download) |
+| `-T` | `--match-theme` | Auto-detect current desktop/terminal theme color and match wallpapers |
+| `-k` | `--set-key` / `--save-key` | Save API key persistently (`-` reads from stdin) and exit |
 | `-o` | `--output <DIR>` | Output directory (default: `~/Pictures/Wallpapers`) |
+| | `--id <ID_OR_URL>` | Download (and optionally `-a` apply) a specific wallpaper by ID or URL |
 | | `--sketchy` | Enable Sketchy wallpapers (purity `110`) |
-| | `--nsfw` | Enable NSFW (requires a saved API key for `001`) |
+| | `--nsfw` | Enable NSFW (requires saved API key for `001`, defaults to `011`) |
 | | `--sorting <S>` | `toplist`, `hot`, `views`, `favorites`, `random`, `date_added` |
+| | `--order <O>` | Sort order: `desc` or `asc` |
 | | `--range <R>` | Toplist time range: `1d`, `3d`, `1w`, `1M`, `3M`, `6M`, `1y` |
 | | `--categories <B>` | Bitmask General/Anime/People, e.g. `110`, `111` |
 | | `--purity <B>` | Bitmask SFW/Sketchy/NSFW, e.g. `100`, `110`, `011`, `001`, `111` |
 | | `--res <R>` | Minimum resolution (default: `1920x1080`) |
+| | `--resolutions <LIST>` | Exact resolutions (comma-separated, e.g. `2560x1440,3840x2160`) |
 | | `--ratio <R>` | Aspect ratio (default: `16x9`) |
-| | `--color <HEX>` | Filter by primary color |
-| | `--page <N>` | Page number |
+| | `--color <HEX>` | Filter by hex color (any hex is snapped to nearest Wallhaven palette color) |
+| | `--page <N>` | Page number (>= 1) |
+| | `--seed <SEED>` | Random sorting seed for consistent pagination |
+| | `--ai-art` / `--no-ai-art` | Include (`ai_art_filter=0`) or explicitly hide (`ai_art_filter=1`) AI artwork |
+| | `--exclude <TAG>` | One-time tag/keyword exclusion for this search (repeatable) |
+| | `--block-id <ID_OR_URL>` | Add wallpaper ID(s) or URL(s) to persistent blocklist and exit |
+| | `--unblock-id <ID_OR_URL>` | Remove wallpaper ID(s) from persistent blocklist and exit |
+| | `--block-tag <TAG>` | Add tag/keyword(s) to persistent blocklist and exit |
+| | `--unblock-tag <TAG>` | Remove tag/keyword(s) from persistent blocklist and exit |
+| | `--list-blocked` | Show all active blocked IDs and tags, then exit |
+| | `--backend <B>` | Wallpaper backend: `auto`, `awww`, `swww`, `hyprpaper`, `cmd` |
+| | `--apply-cmd <CMD>` | Custom apply command template using `{path}` placeholder |
+| | `--monitor <OUT>` | Target monitor output name (e.g. `DP-1`, `eDP-1`) |
+| | `--local` | Pick and apply a random local wallpaper from output directory (offline) |
+| | `--prev` | Roll back to the previously applied wallpaper from history |
+| | `--clear-cache` | Clear cached preview thumbnails and exit |
+| | `--dry-run` | Show matching wallpapers without downloading or applying |
+| | `--json` | Output matching wallpapers as JSON to stdout |
+| `-Q` | `--quiet` | Suppress informational stdout logs |
 | | `--api-key <K>` | One-time API key override (or `WALLHAVEN_API_KEY`) |
 | | `--lang <L>` | Message language: `en` or `zh` |
+| | `--no-notify` | Disable `notify-send` desktop notifications |
+
+## Configuration (`config.toml`)
+
+Optional persistent defaults can be placed at `$XDG_CONFIG_HOME/wallhaven-dl/config.toml` (fallback `~/.config/wallhaven-dl/config.toml`). CLI flags always override config values.
+
+```toml
+output = "~/Pictures/Wallpapers"
+limit = 5
+sorting = "toplist"
+range = "1M"
+categories = "110"
+purity = "100"
+res = "2560x1440"
+ratio = "16x9"
+ai_art = false
+lang = "zh"
+no_notify = false
+backend = "auto" # auto | awww | swww | hyprpaper | cmd
+# apply_cmd = "swaybg -i {path} -m fill"
+# monitor = "DP-1"
+transition_type = "grow"
+transition_pos = "0.85,0.85"
+transition_step = 90
+transition_fps = 60
+
+[blocklist]
+tags = ["text", "minimalism"]
+ids = ["abc123"]
+```
 
 ## Usage
 
 ```bash
-# Save your Wallhaven API key once (just saves, never downloads)
-wallhaven-dl -k <YOUR_API_KEY>
+# Save your Wallhaven API key securely via stdin (never enters shell history)
+printf '%s' '<YOUR_API_KEY>' | wallhaven-dl -k -
 
-# Preview top 5 Tokyo Night wallpapers in Kitty terminal
+# Preview top 5 wallpapers matching your active desktop/terminal theme color
 wallhaven-dl -Tp -n 5
 
-# Download & apply 1 random Tokyo Night wallpaper immediately
-wallhaven-dl -TRa -n 1
+# Manage your persistent blocklist (tags are excluded server-side; IDs filtered client-side)
+wallhaven-dl --block-tag furry --block-tag "ai art"
+wallhaven-dl --block-id https://wallhaven.cc/w/6oxgp6
+wallhaven-dl --list-blocked
 
-# Preview 6 NSFW wallpapers in random mode
-wallhaven-dl --nsfw -Rp -n 6
+# Download & apply a specific wallpaper by ID or URL
+wallhaven-dl --id https://wallhaven.cc/w/6oxgp6 -a
 
-# Force English messages
-wallhaven-dl --lang en -n 3 -p
+# Offline random local wallpaper / roll back to previous wallpaper
+wallhaven-dl --local
+wallhaven-dl --prev
+
+# Output JSON for scripting with rofi/fuzzel/waybar
+wallhaven-dl -T --json -n 10
+
+# Clear thumbnail preview cache
+wallhaven-dl --clear-cache
 ```
 
 ## CI & Releases
 
-Every push / PR to `main` runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and a locked release build. The resulting Linux x86_64 binary is uploaded as a workflow artifact.
+Every push / PR to `main` runs `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets` and a locked release build. The resulting Linux x86_64 binary is uploaded as a workflow artifact.
 
-Pushing a `v*` tag additionally publishes a GitHub Release with the binary attached:
+Pushing a `v*` tag additionally publishes a GitHub Release with the binary and `SHA256SUMS` attached:
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
