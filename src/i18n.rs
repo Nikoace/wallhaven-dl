@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::env;
 
 const EN_JSON: &str = include_str!("../locales/en.json");
@@ -21,7 +22,6 @@ pub struct I18n {
     pub warn_unknown_lang: String,
     pub warn_no_wallpaper_backend: String,
     pub warn_wallpaper_apply_failed: String,
-    pub warn_kitten_missing: String,
     pub err_empty_key: String,
     pub err_lock_io: String,
     pub err_invalid_arg: String,
@@ -38,16 +38,6 @@ pub struct I18n {
     pub color_mapped: String,
     pub requesting_api: String,
     pub no_results: String,
-    pub loading_previews: String,
-    pub preview_not_kitty: String,
-    pub preview_item_header: String,
-    pub preview_saved_tag: String,
-    pub preview_page_info: String,
-    pub preview_first_page: String,
-    pub preview_last_page: String,
-    pub preview_prompt: String,
-    pub preview_invalid_input: String,
-    pub cancelled: String,
     pub downloading_original: String,
     pub saved_to: String,
     pub download_failed: String,
@@ -74,6 +64,81 @@ pub struct I18n {
     pub local_no_wallpapers: String,
     pub prev_no_history: String,
     pub dry_run_item: String,
+    // TUI strings
+    pub tui_title: String,
+    pub tui_tab_all: String,
+    pub tui_tab_top: String,
+    pub tui_tab_hot: String,
+    pub tui_tab_local: String,
+    pub tui_tab_search: String,
+    pub tui_list_title: String,
+    pub tui_preview_title: String,
+    pub tui_grid_title: String,
+    pub tui_loading: String,
+    pub tui_loading_image: String,
+    pub tui_loading_hd: String,
+    pub tui_hd_loaded: String,
+    pub tui_image_failed: String,
+    pub tui_no_items: String,
+    pub tui_downloading_status: String,
+    pub tui_applying_status: String,
+    pub tui_applied_status: String,
+    pub tui_apply_failed_status: String,
+    pub tui_saved_status: String,
+    pub tui_blocked_status: String,
+    pub tui_deleted_status: String,
+    pub tui_rolled_back_status: String,
+    pub tui_opened_external: String,
+    pub tui_open_failed: String,
+    pub tui_grid_requires_hd: String,
+    pub tui_nsfw_needs_key: String,
+    pub tui_first_page: String,
+    pub tui_last_page: String,
+    pub tui_saved_badge: String,
+    pub tui_meta_res: String,
+    pub tui_meta_fav: String,
+    pub tui_meta_size: String,
+    pub tui_meta_purity: String,
+    pub tui_meta_colors: String,
+    pub tui_meta_file: String,
+    pub tui_badge_ai_on: String,
+    pub tui_badge_ai_off: String,
+    pub tui_badge_theme: String,
+    pub tui_footer_browse: String,
+    pub tui_footer_local: String,
+    pub tui_search_title: String,
+    pub tui_search_hint: String,
+    pub tui_confirm_delete_title: String,
+    pub tui_confirm_delete_body: String,
+    pub tui_help_title: String,
+    pub tui_help_body: String,
+    pub wizard_title: String,
+    pub wizard_step_positive_title: String,
+    pub wizard_step_positive_desc: String,
+    pub wizard_step_negative_title: String,
+    pub wizard_step_negative_desc: String,
+    pub wizard_step_prefs_title: String,
+    pub wizard_step_prefs_desc: String,
+    pub wizard_custom_input_title: String,
+    pub wizard_custom_input_hint: String,
+    pub wizard_pref_res: String,
+    pub wizard_pref_ratio: String,
+    pub wizard_pref_purity: String,
+    pub wizard_pref_ai: String,
+    pub wizard_pref_backend: String,
+    pub wizard_pref_apikey: String,
+    pub wizard_save_button: String,
+    pub wizard_needs_apikey_tag: String,
+    pub wizard_apikey_set: String,
+    pub wizard_apikey_none: String,
+    pub wizard_apikey_prompt: String,
+    pub wizard_on: String,
+    pub wizard_off: String,
+    pub wizard_installed_tag: String,
+    pub wizard_footer_tags: String,
+    pub wizard_footer_prefs: String,
+    pub wizard_saved: String,
+    pub tui_tag_labels: HashMap<String, String>,
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -109,6 +174,18 @@ impl I18n {
             );
         }
         tr
+    }
+
+    pub fn tag_label(&self, tag: &str) -> String {
+        if let Some(label) = self.tui_tag_labels.get(tag) {
+            if label.eq_ignore_ascii_case(tag) {
+                label.clone()
+            } else {
+                format!("{} ({})", label, tag)
+            }
+        } else {
+            tag.to_string()
+        }
     }
 
     fn detect_lang_from_values(
@@ -166,8 +243,8 @@ mod tests {
 
     #[test]
     fn embedded_locales_are_valid_and_in_sync() {
-        let _: I18n = serde_json::from_str(EN_JSON).expect("invalid en.json");
-        let _: I18n = serde_json::from_str(ZH_CN_JSON).expect("invalid zh_CN.json");
+        let en_tr: I18n = serde_json::from_str(EN_JSON).expect("invalid en.json");
+        let zh_tr: I18n = serde_json::from_str(ZH_CN_JSON).expect("invalid zh_CN.json");
 
         let en: serde_json::Value = serde_json::from_str(EN_JSON).unwrap();
         let zh: serde_json::Value = serde_json::from_str(ZH_CN_JSON).unwrap();
@@ -176,6 +253,15 @@ mod tests {
         ek.sort();
         zk.sort();
         assert_eq!(ek, zk, "locale key sets differ between en and zh_CN");
+
+        let mut et: Vec<&String> = en_tr.tui_tag_labels.keys().collect();
+        let mut zt: Vec<&String> = zh_tr.tui_tag_labels.keys().collect();
+        et.sort();
+        zt.sort();
+        assert_eq!(
+            et, zt,
+            "tui_tag_labels key sets differ between en and zh_CN"
+        );
     }
 
     #[test]

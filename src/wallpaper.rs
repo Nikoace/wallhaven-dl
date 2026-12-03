@@ -131,6 +131,7 @@ fn apply_via_swww_like(
     daemon_name: &str,
     img_path: &Path,
     opts: &ApplyOptions,
+    quiet: bool,
 ) -> Option<bool> {
     let client_bin = find_in_path(bin_name)?;
     let _ = ensure_daemon_running(&client_bin, daemon_name);
@@ -150,6 +151,11 @@ fn apply_via_swww_like(
         "--transition-fps",
         &opts.transition.transition_fps.to_string(),
     ]);
+    if quiet {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
 
     let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
     Some(ok)
@@ -190,7 +196,7 @@ fn apply_via_hyprpaper(img_path: &Path, opts: &ApplyOptions) -> Option<bool> {
     Some(applied)
 }
 
-fn apply_via_custom_cmd(img_path: &Path, template: &str) -> Option<bool> {
+fn apply_via_custom_cmd(img_path: &Path, template: &str, quiet: bool) -> Option<bool> {
     let tokens = split_command_tokens(template).ok()?;
     let program = find_in_path(&tokens[0])?;
     let mut cmd = Command::new(program);
@@ -202,6 +208,11 @@ fn apply_via_custom_cmd(img_path: &Path, template: &str) -> Option<bool> {
     }
     if !replaced {
         cmd.arg(img_path);
+    }
+    if quiet {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
     }
     let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
     Some(ok)
@@ -224,13 +235,13 @@ pub fn apply_wallpaper(
 
     let mut last_failed_backend: Option<&str> = None;
 
-    let try_awww = || apply_via_swww_like("awww", "awww-daemon", img_path, opts);
-    let try_swww = || apply_via_swww_like("swww", "swww-daemon", img_path, opts);
+    let try_awww = || apply_via_swww_like("awww", "awww-daemon", img_path, opts, quiet);
+    let try_swww = || apply_via_swww_like("swww", "swww-daemon", img_path, opts, quiet);
     let try_hypr = || apply_via_hyprpaper(img_path, opts);
     let try_cmd = || {
         opts.apply_cmd
             .as_deref()
-            .and_then(|t| apply_via_custom_cmd(img_path, t))
+            .and_then(|t| apply_via_custom_cmd(img_path, t, quiet))
     };
 
     let succeeded = match opts.backend {
@@ -297,13 +308,15 @@ pub fn apply_wallpaper(
         return true;
     }
 
-    if let Some(backend) = last_failed_backend {
-        eprintln!(
-            "[WARN] {}",
-            I18n::fmt(&tr.warn_wallpaper_apply_failed, &[("backend", backend)])
-        );
-    } else {
-        eprintln!("[WARN] {}", tr.warn_no_wallpaper_backend);
+    if !quiet {
+        if let Some(backend) = last_failed_backend {
+            eprintln!(
+                "[WARN] {}",
+                I18n::fmt(&tr.warn_wallpaper_apply_failed, &[("backend", backend)])
+            );
+        } else {
+            eprintln!("[WARN] {}", tr.warn_no_wallpaper_backend);
+        }
     }
     false
 }

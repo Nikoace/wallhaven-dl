@@ -5,8 +5,8 @@ mod config;
 mod download;
 mod i18n;
 mod lock;
-mod preview;
 mod theme;
+mod tui;
 mod wallpaper;
 
 use api::{SearchParams, WallhavenClient, WallpaperInfo};
@@ -16,8 +16,10 @@ use cli::{Args, ResolvedSettings, Sorting};
 use config::{AppConfig, KeySaveError};
 use i18n::I18n;
 use lock::InstanceLock;
+use ratatui_image::picker::Picker;
 use std::collections::HashSet;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -44,13 +46,38 @@ fn main() -> ExitCode {
         initial_tr
     };
 
-    match run(args, &app_cfg, &tr) {
+    match run(args, app_cfg, &tr) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("[ERR] {}", msg);
             ExitCode::FAILURE
         }
     }
+}
+
+fn should_launch_tui(args: &Args, is_tty: bool) -> bool {
+    if !is_tty {
+        return false;
+    }
+    if args.preview {
+        return true;
+    }
+    let has_headless_flag = args.apply
+        || args.json
+        || args.dry_run
+        || args.id.is_some()
+        || args.local
+        || args.prev
+        || args.limit.is_some()
+        || args.query.is_some()
+        || args.random
+        || args.match_theme
+        || args.color.is_some()
+        || args.sketchy
+        || args.nsfw
+        || args.sorting.is_some()
+        || args.resolutions.is_some();
+    !has_headless_flag
 }
 
 fn handle_blocklist_commands(args: &Args, app_cfg: &AppConfig, tr: &I18n) -> Result<bool, String> {
@@ -152,7 +179,7 @@ fn handle_blocklist_commands(args: &Args, app_cfg: &AppConfig, tr: &I18n) -> Res
     Ok(true)
 }
 
-fn run(args: Args, app_cfg: &AppConfig, tr: &I18n) -> Result<(), String> {
+fn run(args: Args, app_cfg: AppConfig, tr: &I18n) -> Result<(), String> {
     if let Some(ref raw_key_arg) = args.save_key {
         let key_input = config::read_key_input(raw_key_arg).map_err(|e| e.to_string())?;
         match config::save_api_key_securely(&key_input) {
@@ -176,16 +203,16 @@ fn run(args: Args, app_cfg: &AppConfig, tr: &I18n) -> Result<(), String> {
         return Ok(());
     }
 
-    if handle_blocklist_commands(&args, app_cfg, tr)? {
+    if handle_blocklist_commands(&args, &app_cfg, tr)? {
         return Ok(());
     }
 
     let effective_api_key = args.api_key.clone().or_else(config::load_saved_api_key);
-    let settings = cli::resolve_settings(&args, app_cfg, effective_api_key.is_some())
+    let settings = cli::resolve_settings(&args, &app_cfg, effective_api_key.is_some())
         .map_err(|e| I18n::fmt(&tr.err_invalid_arg, &[("err", &e)]))?;
 
     let managed_blocklist = blocklist::load_managed_blocklist()?;
-    let mut effective_blocklist =
+    let effective_blocklist =
         blocklist::build_effective_blocklist(&app_cfg.blocklist, &managed_blocklist, &args.exclude);
 
     if args.prev {
@@ -194,6 +221,26 @@ fn run(args: Args, app_cfg: &AppConfig, tr: &I18n) -> Result<(), String> {
 
     if args.local {
         return run_local_random(&settings, &effective_blocklist, tr);
+    }
+
+    let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if should_launch_tui(&args, is_tty) {
+        let open_onboarding = config::needs_onboarding(&app_cfg);
+        let lang_opt = args.lang.clone().or_else(|| app_cfg.lang.clone());
+        let init = tui::app::TuiInit {
+            picker: Picker::from_fontsize((8, 16)),
+            app_cfg,
+            settings,
+            blocklist: effective_blocklist,
+            initial_query: args.query,
+            initial_page: args.page,
+            initial_seed: args.seed,
+            match_theme: args.match_theme,
+            api_key: effective_api_key,
+            lang: lang_opt,
+            open_onboarding,
+        };
+        return tui::run_tui(init, tr);
     }
 
     let _lock = match InstanceLock::acquire() {
@@ -228,7 +275,7 @@ fn run(args: Args, app_cfg: &AppConfig, tr: &I18n) -> Result<(), String> {
 
     let (api_color, theme_palette) = resolve_color_and_theme(&args, &settings, tr);
 
-    if args.apply && !args.preview && !args.dry_run && !args.json {
+    if args.apply && !args.dry_run && !args.json {
         wallpaper::send_notification(
             &tr.notify_fetching_title,
             &tr.notify_fetching_body,
@@ -279,7 +326,7 @@ fn run(args: Args, app_cfg: &AppConfig, tr: &I18n) -> Result<(), String> {
         Ok(r) => r,
         Err(api_err) => {
             let msg = api_err.localized_message(tr);
-            if args.apply && !args.preview && !args.dry_run && !args.json {
+            if args.apply && !args.dry_run && !args.json {
                 let body = I18n::fmt(&tr.notify_error_body, &[("err", &msg)]);
                 wallpaper::send_notification(
                     &tr.notify_error_title,
@@ -313,21 +360,6 @@ fn run(args: Args, app_cfg: &AppConfig, tr: &I18n) -> Result<(), String> {
 
     if !theme_palette.is_empty() && search_params.sorting != Sorting::Random {
         theme::rank_by_theme_similarity(&mut first_resp.data, &theme_palette);
-    }
-
-    if args.preview {
-        return preview::run_preview_session(preview::PreviewContext {
-            client: &client,
-            params: search_params,
-            initial_response: first_resp,
-            blocklist: &mut effective_blocklist,
-            theme_palette: &theme_palette,
-            limit: settings.limit,
-            out_dir: &settings.output_dir,
-            apply_flag: args.apply,
-            apply_opts: &settings.apply_opts,
-            tr,
-        });
     }
 
     if args.json || args.dry_run {
@@ -618,7 +650,6 @@ fn collect_candidates_across_pages(
         params.page = cur + 1;
         pages_fetched += 1;
         let Ok(mut next_resp) = client.search(&params) else {
-            // Preserve already collected items if a subsequent page hits an error/rate-limit.
             break;
         };
         blocklist::filter_blocked_wallpapers(&mut next_resp.data, blocked_ids);
@@ -750,5 +781,27 @@ fn run_local_random(
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tui_launch_detection_respects_tty_and_cli_flags() {
+        let bare = Args::try_parse_from(["wallhaven-dl"]).unwrap();
+        assert!(should_launch_tui(&bare, true));
+        assert!(!should_launch_tui(&bare, false));
+
+        let preview = Args::try_parse_from(["wallhaven-dl", "-Tp"]).unwrap();
+        assert!(should_launch_tui(&preview, true));
+        assert!(!should_launch_tui(&preview, false));
+
+        let headless_apply = Args::try_parse_from(["wallhaven-dl", "-TRa", "-n", "1"]).unwrap();
+        assert!(!should_launch_tui(&headless_apply, true));
+
+        let json_mode = Args::try_parse_from(["wallhaven-dl", "--json"]).unwrap();
+        assert!(!should_launch_tui(&json_mode, true));
     }
 }

@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -8,7 +8,7 @@ use std::process;
 
 const MAX_HISTORY_ENTRIES: usize = 50;
 
-#[derive(Deserialize, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct BlocklistConfig {
     #[serde(default)]
     pub ids: Vec<String>,
@@ -16,8 +16,11 @@ pub struct BlocklistConfig {
     pub tags: Vec<String>,
 }
 
-#[derive(Deserialize, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct AppConfig {
+    pub tui_initialized: Option<bool>,
+    #[serde(default)]
+    pub positive_tags: Vec<String>,
     pub output: Option<String>,
     pub limit: Option<usize>,
     pub sorting: Option<String>,
@@ -153,6 +156,20 @@ pub fn load_app_config_from_path(path: &Path) -> Result<AppConfig, String> {
     }
     let content = fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))?;
     toml::from_str(&content).map_err(|e| format!("{}: {}", path.display(), e))
+}
+
+pub fn save_app_config(cfg: &AppConfig) -> io::Result<()> {
+    save_app_config_to_path(&config_file(), cfg)
+}
+
+pub fn save_app_config_to_path(path: &Path, cfg: &AppConfig) -> io::Result<()> {
+    let serialized = toml::to_string_pretty(cfg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    atomic_write_private(path, &serialized)
+}
+
+pub fn needs_onboarding(cfg: &AppConfig) -> bool {
+    !config_file().exists() || cfg.tui_initialized != Some(true)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -316,7 +333,6 @@ pub fn pop_previous_wallpaper_at(hist_path: &Path) -> io::Result<Option<PathBuf>
         return Ok(None);
     }
 
-    // Remove the currently applied entry and search backwards for an existing previous file.
     lines.pop();
     while let Some(candidate) = lines.last() {
         let path = PathBuf::from(candidate);
@@ -378,38 +394,39 @@ mod tests {
     }
 
     #[test]
-    fn loads_toml_config_with_blocklist_section() {
+    fn saves_and_loads_toml_config_with_positive_tags_and_blocklist() {
         let dir = temp_test_dir("toml");
         let cfg_path = dir.join("config.toml");
-        fs::write(
-            &cfg_path,
-            r#"
-output = "~/Pictures/Walls"
-limit = 10
-sorting = "random"
-res = "2560x1440"
-ai_art = false
-no_notify = true
-backend = "hyprpaper"
-transition_fps = 120
+        let cfg = AppConfig {
+            tui_initialized: Some(true),
+            positive_tags: vec!["anime".to_string(), "cyberpunk".to_string()],
+            limit: Some(10),
+            sorting: Some("random".to_string()),
+            res: Some("2560x1440".to_string()),
+            ai_art: Some(false),
+            no_notify: Some(true),
+            backend: Some("hyprpaper".to_string()),
+            transition_fps: Some(120),
+            blocklist: BlocklistConfig {
+                tags: vec!["furry".to_string(), "text".to_string()],
+                ids: vec!["abc123".to_string()],
+            },
+            ..Default::default()
+        };
+        save_app_config_to_path(&cfg_path, &cfg).unwrap();
 
-[blocklist]
-tags = ["furry", "text"]
-ids = ["abc123"]
-"#,
-        )
-        .unwrap();
-
-        let cfg = load_app_config_from_path(&cfg_path).unwrap();
-        assert_eq!(cfg.limit, Some(10));
-        assert_eq!(cfg.sorting.as_deref(), Some("random"));
-        assert_eq!(cfg.res.as_deref(), Some("2560x1440"));
-        assert_eq!(cfg.ai_art, Some(false));
-        assert_eq!(cfg.no_notify, Some(true));
-        assert_eq!(cfg.backend.as_deref(), Some("hyprpaper"));
-        assert_eq!(cfg.transition_fps, Some(120));
-        assert_eq!(cfg.blocklist.tags, vec!["furry", "text"]);
-        assert_eq!(cfg.blocklist.ids, vec!["abc123"]);
+        let loaded = load_app_config_from_path(&cfg_path).unwrap();
+        assert_eq!(loaded.tui_initialized, Some(true));
+        assert_eq!(loaded.positive_tags, vec!["anime", "cyberpunk"]);
+        assert_eq!(loaded.limit, Some(10));
+        assert_eq!(loaded.sorting.as_deref(), Some("random"));
+        assert_eq!(loaded.res.as_deref(), Some("2560x1440"));
+        assert_eq!(loaded.ai_art, Some(false));
+        assert_eq!(loaded.no_notify, Some(true));
+        assert_eq!(loaded.backend.as_deref(), Some("hyprpaper"));
+        assert_eq!(loaded.transition_fps, Some(120));
+        assert_eq!(loaded.blocklist.tags, vec!["furry", "text"]);
+        assert_eq!(loaded.blocklist.ids, vec!["abc123"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -428,7 +445,6 @@ ids = ["abc123"]
         record_applied_wallpaper_at(&hist, &w2).unwrap();
         record_applied_wallpaper_at(&hist, &w3).unwrap();
 
-        // Delete w2 so rollback skips missing file and lands on w1.
         fs::remove_file(&w2).unwrap();
         let prev = pop_previous_wallpaper_at(&hist).unwrap();
         assert_eq!(prev, Some(fs::canonicalize(&w1).unwrap()));

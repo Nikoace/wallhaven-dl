@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-const THUMB_CONCURRENCY: usize = 4;
 const WALLPAPER_CONCURRENCY: usize = 3;
 
 /// Allow only safe ASCII characters inside a generated file name component.
@@ -157,45 +156,6 @@ pub fn download_wallpapers_parallel(
 
 pub fn thumb_cache_path(cache_dir: &Path, item: &WallpaperInfo) -> PathBuf {
     cache_dir.join(format!("thumb-{}.jpg", safe_component(&item.id)))
-}
-
-/// Prefetch missing thumbnails into `cache_dir` using bounded concurrency (up to 4 threads).
-pub fn prefetch_thumbnails(agent: &ureq::Agent, items: &[WallpaperInfo], cache_dir: &Path) {
-    let jobs: Vec<(&str, PathBuf)> = items
-        .iter()
-        .filter_map(|item| {
-            let dest = thumb_cache_path(cache_dir, item);
-            if dest.exists() {
-                return None;
-            }
-            let url = item.thumb_url()?;
-            Some((url, dest))
-        })
-        .collect();
-
-    if jobs.is_empty() {
-        return;
-    }
-
-    let next_idx = AtomicUsize::new(0);
-    let worker_count = THUMB_CONCURRENCY.min(jobs.len());
-
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let jobs_ref = &jobs;
-            let idx_ref = &next_idx;
-            s.spawn(move || {
-                loop {
-                    let i = idx_ref.fetch_add(1, Ordering::Relaxed);
-                    if i >= jobs_ref.len() {
-                        break;
-                    }
-                    let (url, ref dest) = jobs_ref[i];
-                    let _ = download_to_file(agent, url, dest, Some(0o600));
-                }
-            });
-        }
-    });
 }
 
 #[cfg(test)]
