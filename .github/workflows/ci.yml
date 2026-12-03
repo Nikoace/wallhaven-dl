@@ -68,6 +68,7 @@ jobs:
         run: |
           chmod +x dist/wallhaven-dl
           mv dist/wallhaven-dl dist/wallhaven-dl-linux-x86_64
+          (cd dist && sha256sum wallhaven-dl-linux-x86_64 > SHA256SUMS)
 
       # Uses the preinstalled GitHub CLI instead of a third-party action that
       # would otherwise hold contents:write on this repository.
@@ -75,4 +76,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/wallhaven-dl-linux-x86_64 --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/wallhaven-dl-linux-x86_64 dist/SHA256SUMS --generate-notes
