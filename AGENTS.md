@@ -31,7 +31,7 @@ Keep `src/main.rs` thin (CLI dispatch, top-level error handling, high-level orch
 | `src/api.rs` | Wallhaven API v1 client (search + direct `/w/<id>`), `X-API-Key` header auth, proxy support, rate-limit retry, typed API errors |
 | `src/download.rs` | Safe filename sanitization, atomic `.part` file download, bounded concurrent downloads |
 | `src/wallpaper.rs` | Wallpaper backends (`awww`, `swww`, `hyprpaper`, shell-free custom command), monitor & transition opts, local random picker, desktop notifications |
-| `src/preview.rs` | Kitty/terminal preview rendering (OSC 8 links), interactive selection/pagination/block parser and loop |
+| `src/tui/` | Full-screen `ratatui` + `ratatui-image` TUI (`mod.rs`, `app.rs`, `onboarding.rs`, `render.rs`, `worker.rs`), multi-protocol rendering (Kitty/Sixel/iTerm2/Halfblocks), first-run setup wizard, local gallery tab |
 
 ## 3. Security & Reliability Standards
 

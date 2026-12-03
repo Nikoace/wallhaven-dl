@@ -2,13 +2,18 @@
 
 [![CI](https://github.com/Nikoace/wallhaven-dl/actions/workflows/ci.yml/badge.svg)](https://github.com/Nikoace/wallhaven-dl/actions/workflows/ci.yml)
 
-A fast, lightweight Wallhaven wallpaper downloader & dynamic wallpaper switcher written in Rust, tailored for **Hyprland** (`awww` / `swww` / `hyprpaper` / custom command) and **Kitty** terminal graphics preview.
+A fast, lightweight Wallhaven wallpaper browser, downloader & dynamic wallpaper switcher written in Rust, tailored for **Hyprland** (`awww` / `swww` / `hyprpaper` / custom command) with a full-screen **TUI** that works in any terminal.
 
 ## Features
 
+- **Full-Screen Interactive TUI (default on TTY & `-p`/`--preview`)**:
+  - **Multi-Protocol Image Rendering**: Auto-detects **Kitty**, **Sixel**, and **iTerm2** for HD graphics without requiring external `kitten`; gracefully falls back to **Unicode truecolor halfblocks** + 5-color palette swatches on non-graphics terminals (Alacritty, tmux, SSH), plus `o` to open in an external viewer/browser (`imv`/`feh`/`xdg-open`).
+  - **First-Run Setup Wizard**: Selectable bilingual positive preference tags, negative blocklist tags, resolution/ratio, AI filter, wallpaper backend, and optional API key (re-open anytime with `s`).
+  - **Quick Tag Tabs & Local Gallery**: Selected positive tags appear as top quick-switch tabs (`[All]`, per-tag tabs, `[Local]` gallery with apply/delete/undo rollback).
+  - **Split & Grid Views (`v`)**: Split view (list + large preview + color palette) by default; toggle 2x2 / 3x2 thumbnail grid view on HD graphics terminals.
+  - **Non-Blocking Async Worker**: Background threads handle search, thumbnail decoding, and downloads so scrolling never freezes the UI.
 - **System Theme Color Matching (`-T` / `--match-theme`)**: Automatically extracts the active color palette from your desktop/terminal theme (`WALLHAVEN_THEME_COLOR`, Omarchy, Kitty, Hyprland, Pywal/Wallust, Waybar), snaps it to the closest Wallhaven official palette color, and ranks candidates by color similarity. Composes freely with `-q`.
-- **Custom Blocklist (`--block-id` / `--block-tag` / `--exclude` / preview `b<N>`)**: Block unwanted wallpaper IDs (filtered client-side & in offline local mode) and unwanted tags/keywords (injected server-side via Wallhaven `-tag` syntax). Persisted cleanly in `$XDG_CONFIG_HOME/wallhaven-dl/blocklist.toml` and merged with `[blocklist]` in `config.toml`.
-- **In-Terminal HD Image Preview (`-p`)**: Concurrently prefetches thumbnails into a private XDG cache (`0700`/`0600`), renders them inside **Kitty** via `kitten icat` with clickable OSC 8 links, marks `[saved]` items, and supports interactive selection (`1 3`, `1,3`, `1-3`, `a1`, `all`), instant blocking (`b1`), and pagination (`n` / `p` / `r`).
+- **Custom Blocklist (`--block-id` / `--block-tag` / `--exclude` / TUI `b`)**: Block unwanted wallpaper IDs (filtered client-side & in offline local mode) and unwanted tags/keywords (injected server-side via Wallhaven `-tag` syntax). Persisted cleanly in `$XDG_CONFIG_HOME/wallhaven-dl/blocklist.toml` and merged with `[blocklist]` in `config.toml`.
 - **Auto-Pagination & Parallel Downloads**: Automatically paginates across pages (respecting `meta.last_page` and `meta.seed`) to fulfill `-n` new wallpapers, downloading in bounded parallel workers with atomic `.part` writes.
 - **Instant Hyprland Apply (`-a`) & Offline Rollback (`--local` / `--prev`)**: Supports `awww`, `swww`, `hyprpaper`, custom `--apply-cmd`, per-monitor `--monitor`, history rollback (`--prev`), and offline random local switching (`--local`).
 - **Persistent Config (`config.toml`) & Scripting (`--json` / `--dry-run` / `-Q`)**: Configure defaults once in `$XDG_CONFIG_HOME/wallhaven-dl/config.toml` (`CLI > Env > Config > Default`), or output structured JSON for `rofi` / `fuzzel` / `waybar`.
