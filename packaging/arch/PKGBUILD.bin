@@ -1,0 +1,31 @@
+# Maintainer: Nikoace <https://github.com/Nikoace/wallhaven-dl>
+# AUR binary package template: rename to PKGBUILD when publishing `wallhaven-dl-bin`.
+pkgname=wallhaven-dl-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fast Wallhaven wallpaper browser (TUI), downloader & Hyprland wallpaper setter (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/Nikoace/wallhaven-dl"
+license=('LicenseRef-custom')
+depends=('gcc-libs' 'glibc')
+provides=('wallhaven-dl')
+conflicts=('wallhaven-dl')
+options=(!strip !debug)
+optdepends=(
+  'awww: smooth animated Wayland wallpaper backend'
+  'swww: smooth animated Wayland wallpaper backend (legacy name)'
+  'hyprpaper: native Hyprland wallpaper backend'
+  'libnotify: desktop notifications via notify-send'
+  'imv: external image viewer from TUI'
+  'feh: external image viewer from TUI'
+  'xdg-utils: open wallpapers/URLs externally via xdg-open'
+)
+source_x86_64=(
+  "${pkgname}-${pkgver}::${url}/releases/download/v${pkgver}/wallhaven-dl-linux-x86_64"
+)
+# Update using the SHA256SUMS asset attached to each GitHub Release (`updpkgsums`).
+sha256sums_x86_64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/${pkgname}-${pkgver}" "${pkgdir}/usr/bin/wallhaven-dl"
+}

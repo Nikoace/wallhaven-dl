@@ -1,0 +1,55 @@
+# Maintainer: Nikoace <https://github.com/Nikoace/wallhaven-dl>
+pkgname=wallhaven-dl
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fast Wallhaven wallpaper browser (TUI), downloader & Hyprland wallpaper setter"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Nikoace/wallhaven-dl"
+license=('LicenseRef-custom')
+depends=('gcc-libs' 'glibc')
+makedepends=('cargo' 'git')
+optdepends=(
+  'awww: smooth animated Wayland wallpaper backend'
+  'swww: smooth animated Wayland wallpaper backend (legacy name)'
+  'hyprpaper: native Hyprland wallpaper backend'
+  'libnotify: desktop notifications via notify-send'
+  'imv: external image viewer from TUI'
+  'feh: external image viewer from TUI'
+  'xdg-utils: open wallpapers/URLs externally via xdg-open'
+)
+# Disable makepkg C-level LTO flags (avoids GCC LTO conflicts with ring's C objects)
+# and empty -debug package generation (Cargo.toml [profile.release] already strips symbols).
+options=(!lto !debug)
+source=()
+sha256sums=()
+
+_repo_root() {
+  realpath "${startdir}/../.."
+}
+
+prepare() {
+  local root
+  root="$(_repo_root)"
+  rm -rf "${srcdir}/${pkgname}"
+  mkdir -p "${srcdir}/${pkgname}"
+  git -C "${root}" archive HEAD | tar -x -C "${srcdir}/${pkgname}"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo build --release --locked
+}
+
+check() {
+  cd "${srcdir}/${pkgname}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo test --locked
+}
+
+package() {
+  install -Dm755 "${srcdir}/target/release/wallhaven-dl" "${pkgdir}/usr/bin/wallhaven-dl"
+  install -Dm644 "${srcdir}/${pkgname}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

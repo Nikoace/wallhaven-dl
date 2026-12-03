@@ -21,9 +21,22 @@ A fast, lightweight Wallhaven wallpaper browser, downloader & dynamic wallpaper 
 
 ## Installation
 
+### From Source (Cargo)
+
 ```bash
-cargo install --path . --root ~/.local --force
+cargo install --path . --root ~/.local --force --locked
 ```
+
+### Arch Linux (`pacman` / `makepkg`)
+
+Build and install as a `pacman`-managed package (`/usr/bin/wallhaven-dl`):
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+An AUR binary package template is also included at `packaging/arch/PKGBUILD.bin`.
 
 ## Options
 
