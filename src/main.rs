@@ -804,4 +804,153 @@ mod tests {
         let json_mode = Args::try_parse_from(["wallhaven-dl", "--json"]).unwrap();
         assert!(!should_launch_tui(&json_mode, true));
     }
+
+    #[test]
+    fn collect_candidates_across_pages_paginates_dedups_and_skips_existing() {
+        use std::io::{self, Read, Write};
+        use std::net::TcpListener;
+        use std::process;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!("wallhaven-dl-page-test-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Create an existing wallpaper on disk that must be skipped.
+        let existing_file = dir.join("wallhaven-exist1-1920x1080.jpg");
+        fs::write(&existing_file, b"already-here").unwrap();
+
+        let page2_body = r#"{
+            "data": [
+                {"id":"new1","resolution":"1920x1080","file_type":"image/jpeg","path":"https://ex/new1.jpg"},
+                {"id":"new2","resolution":"1920x1080","file_type":"image/jpeg","path":"https://ex/new2.jpg"},
+                {"id":"new3","resolution":"1920x1080","file_type":"image/jpeg","path":"https://ex/new3.jpg"}
+            ],
+            "meta": {"current_page": 2, "last_page": 2, "total": 6, "seed": "rnd1"}
+        }"#.to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let timeout = Duration::from_secs(3);
+            let accept_deadline = Instant::now() + timeout;
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= accept_deadline {
+                            return String::new();
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return String::new(),
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(timeout));
+            let _ = stream.set_write_timeout(Some(timeout));
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let read_deadline = Instant::now() + timeout;
+            while Instant::now() < read_deadline {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        data.extend_from_slice(&chunk[..n]);
+                        if data.windows(4).any(|w| w == b"\r\n\r\n") || data.len() >= 16384 {
+                            break;
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            let req = String::from_utf8_lossy(&data).into_owned();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                page2_body.len(),
+                page2_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            req
+        });
+
+        let client = WallhavenClient::with_base_url(None, base_url);
+        let base_params = SearchParams {
+            categories: "110".to_string(),
+            purity: "100".to_string(),
+            sorting: Sorting::Random,
+            order: None,
+            top_range: cli::TopRange::M1,
+            atleast: "1920x1080".to_string(),
+            resolutions: None,
+            ratios: "16x9".to_string(),
+            page: 1,
+            seed: None,
+            query: None,
+            color: None,
+            ai_art_filter: None,
+        };
+
+        let first_resp = api::SearchResponse {
+            data: vec![
+                WallpaperInfo {
+                    id: "exist1".to_string(),
+                    resolution: "1920x1080".to_string(),
+                    file_type: "image/jpeg".to_string(),
+                    path: "https://ex/exist1.jpg".to_string(),
+                    ..Default::default()
+                },
+                WallpaperInfo {
+                    id: "new1".to_string(),
+                    resolution: "1920x1080".to_string(),
+                    file_type: "image/jpeg".to_string(),
+                    path: "https://ex/new1.jpg".to_string(),
+                    ..Default::default()
+                },
+            ],
+            meta: api::SearchMeta {
+                current_page: 1,
+                last_page: 2,
+                total: 6,
+                seed: Some("rnd1".to_string()),
+            },
+        };
+
+        let blocked = HashSet::new();
+        let tr = I18n::load(Some("en"));
+        let collected = collect_candidates_across_pages(
+            &client,
+            &base_params,
+            first_resp,
+            &blocked,
+            &[],
+            3,
+            true,
+            &dir,
+            &tr,
+            true,
+        )
+        .unwrap();
+
+        let page2_req = handle.join().unwrap();
+        let req_line = page2_req.lines().next().unwrap_or("");
+        assert!(req_line.contains("page=2"));
+        assert!(req_line.contains("seed=rnd1"));
+
+        let ids: Vec<&str> = collected.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, vec!["new1", "new2", "new3"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

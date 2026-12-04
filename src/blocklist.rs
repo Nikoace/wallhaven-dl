@@ -359,4 +359,37 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "KeepMe");
     }
+
+    #[test]
+    fn remove_blocked_tags_and_merge_effective_blocklist() {
+        let path = temp_path("tags_merge");
+        add_blocked_tags(&path, &["furry".to_string(), "text".to_string()]).unwrap();
+        let removed = remove_blocked_tags(&path, &["-FURRY".to_string()]).unwrap();
+        assert_eq!(removed, vec!["furry"]);
+
+        let managed = load_managed_blocklist_from_path(&path).unwrap();
+        assert_eq!(managed.tags, vec!["text"]);
+
+        let cfg_section = BlocklistConfig {
+            ids: vec!["https://wallhaven.cc/w/IdOne".to_string()],
+            tags: vec!["Text".to_string(), "gore".to_string()],
+        };
+        let eff = build_effective_blocklist(&cfg_section, &managed, &["#AI Art".to_string()]);
+        assert!(eff.ids.contains("idone"));
+        assert_eq!(eff.tags, vec!["text", "gore", "ai art"]);
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn extract_id_from_local_path_matches_wallhaven_prefix_only() {
+        assert_eq!(
+            extract_id_from_local_path(Path::new("/tmp/wallhaven-AbC123-1920x1080.png")).as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            extract_id_from_local_path(Path::new("/tmp/custom-wallpaper.png")),
+            None
+        );
+    }
 }

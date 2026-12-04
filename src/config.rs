@@ -158,10 +158,6 @@ pub fn load_app_config_from_path(path: &Path) -> Result<AppConfig, String> {
     toml::from_str(&content).map_err(|e| format!("{}: {}", path.display(), e))
 }
 
-pub fn save_app_config(cfg: &AppConfig) -> io::Result<()> {
-    save_app_config_to_path(&config_file(), cfg)
-}
-
 pub fn save_app_config_to_path(path: &Path, cfg: &AppConfig) -> io::Result<()> {
     let serialized = toml::to_string_pretty(cfg)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -459,6 +455,43 @@ mod tests {
         fs::write(dir.join("thumb-b.jpg"), b"b").unwrap();
         assert_eq!(clear_cache_dir(&dir).unwrap(), 2);
         assert_eq!(clear_cache_dir(&dir).unwrap(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expand_tilde_handles_bare_tilde_subpath_and_absolute() {
+        let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        assert_eq!(expand_tilde("~"), PathBuf::from(&home));
+        assert_eq!(
+            expand_tilde("~/Pictures/Walls"),
+            PathBuf::from(&home).join("Pictures/Walls")
+        );
+        assert_eq!(
+            expand_tilde("/var/tmp/walls"),
+            PathBuf::from("/var/tmp/walls")
+        );
+    }
+
+    #[test]
+    fn history_deduplicates_consecutive_and_caps_at_50() {
+        let dir = temp_test_dir("hist_cap");
+        let hist = dir.join("history");
+
+        for i in 0..55 {
+            let p = dir.join(format!("wall-{}.jpg", i));
+            fs::write(&p, b"img").unwrap();
+            record_applied_wallpaper_at(&hist, &p).unwrap();
+            // Recording the same wallpaper consecutively must be deduplicated.
+            record_applied_wallpaper_at(&hist, &p).unwrap();
+        }
+
+        let content = fs::read_to_string(&hist).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), MAX_HISTORY_ENTRIES);
+        assert!(lines[0].ends_with("wall-5.jpg"));
+        assert!(lines.last().unwrap().ends_with("wall-54.jpg"));
+        assert!(!lines.iter().any(|l| l.ends_with("wall-0.jpg")));
+        assert!(lines.windows(2).all(|w| w[0] != w[1]));
         let _ = fs::remove_dir_all(&dir);
     }
 }

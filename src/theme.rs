@@ -565,4 +565,62 @@ mod tests {
         rank_by_theme_similarity(&mut items, &theme_palette);
         assert_eq!(items[0].id, "tokyonight");
     }
+
+    #[test]
+    fn detects_pywal_json_and_waybar_css_and_returns_none_when_empty() {
+        let root = temp_dir("pywal_waybar");
+        let cfg = root.join("cfg");
+        let cache = root.join("cache");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        assert!(detect_theme_in_dirs(&cfg, &cache).is_none());
+
+        // Waybar fallback
+        let waybar = cfg.join("waybar");
+        fs::create_dir_all(&waybar).unwrap();
+        fs::write(
+            waybar.join("style.css"),
+            "@define-color background #11111b;\n@define-color accent #cba6f7;\n",
+        )
+        .unwrap();
+        let wb = detect_theme_in_dirs(&cfg, &cache).expect("waybar should detect");
+        assert_eq!(wb.primary, parse_hex_color("cba6f7").unwrap());
+        assert!(wb.palette.contains(&parse_hex_color("11111b").unwrap()));
+
+        // Pywal takes precedence over waybar
+        let wal = cache.join("wal");
+        fs::create_dir_all(&wal).unwrap();
+        fs::write(
+            wal.join("colors.json"),
+            r##"{"special":{"background":"#24283b"},"colors":{"color4":"#7aa2f7"}}"##,
+        )
+        .unwrap();
+        let pywal = detect_theme_in_dirs(&cfg, &cache).expect("pywal should detect");
+        assert_eq!(pywal.primary, parse_hex_color("7aa2f7").unwrap());
+        assert!(pywal.palette.contains(&parse_hex_color("24283b").unwrap()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rank_by_theme_similarity_handles_empty_wallpaper_colors() {
+        let theme_palette = vec![parse_hex_color("0066cc").unwrap()];
+        let mut items = vec![
+            WallpaperInfo {
+                id: "empty_colors".to_string(),
+                colors: vec![],
+                ..Default::default()
+            },
+            WallpaperInfo {
+                id: "blue".to_string(),
+                colors: vec!["#0066cc".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        rank_by_theme_similarity(&mut items, &theme_palette);
+        assert_eq!(items[0].id, "blue");
+        assert_eq!(items[1].id, "empty_colors");
+    }
 }

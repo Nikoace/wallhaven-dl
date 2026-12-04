@@ -1,25 +1,8 @@
 use crate::blocklist;
 use crate::config::{self, AppConfig};
+use crate::i18n::I18n;
+use crate::tui::tags;
 use crate::wallpaper;
-
-pub const PRESET_POSITIVE_TAGS: &[&str] = &[
-    "anime",
-    "cyberpunk",
-    "landscape",
-    "nature",
-    "minimalism",
-    "sci-fi",
-    "cityscape",
-    "dark",
-    "space",
-    "fantasy",
-    "pixel art",
-    "architecture",
-    "abstract",
-    "artwork",
-    "scenery",
-    "night",
-];
 
 pub const PRESET_NEGATIVE_TAGS: &[&str] = &[
     "text",
@@ -76,6 +59,8 @@ pub struct OnboardingState {
     pub positive_options: Vec<TagOption>,
     pub negative_options: Vec<TagOption>,
     pub cursor: usize,
+    pub filter_query: String,
+    pub filter_editing: bool,
     pub custom_input: Option<String>,
     pub editing_api_key: Option<String>,
     pub res_choices: Vec<String>,
@@ -107,11 +92,14 @@ impl OnboardingState {
         current_blocked_tags: &[String],
         has_api_key: bool,
     ) -> Self {
-        let mut positive_options: Vec<TagOption> = PRESET_POSITIVE_TAGS
+        let mut positive_options: Vec<TagOption> = tags::WALLHAVEN_TAG_CATALOG
             .iter()
-            .map(|&t| TagOption {
-                tag: t.to_string(),
-                selected: cfg.positive_tags.iter().any(|x| x.eq_ignore_ascii_case(t)),
+            .map(|entry| TagOption {
+                tag: entry.tag.to_string(),
+                selected: cfg
+                    .positive_tags
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(entry.tag)),
             })
             .collect();
         for existing in &cfg.positive_tags {
@@ -204,6 +192,8 @@ impl OnboardingState {
             positive_options,
             negative_options,
             cursor: 0,
+            filter_query: String::new(),
+            filter_editing: false,
             custom_input: None,
             editing_api_key: None,
             res_choices,
@@ -218,7 +208,35 @@ impl OnboardingState {
         }
     }
 
-    pub fn current_list_len(&self) -> usize {
+    pub fn filtered_indices(&self, tr: &I18n) -> Vec<usize> {
+        let list = match self.step {
+            WizardStep::PositiveTags => &self.positive_options,
+            WizardStep::NegativeTags => &self.negative_options,
+            WizardStep::Preferences => return (0..PREF_ROW_COUNT).collect(),
+        };
+        list.iter()
+            .enumerate()
+            .filter(|(_, opt)| {
+                tags::matches_tag_filter(
+                    &opt.tag,
+                    tags::category_for_tag(&opt.tag),
+                    &self.filter_query,
+                    tr,
+                )
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    pub fn selected_count(&self) -> usize {
+        match self.step {
+            WizardStep::PositiveTags => self.positive_options.iter().filter(|o| o.selected).count(),
+            WizardStep::NegativeTags => self.negative_options.iter().filter(|o| o.selected).count(),
+            WizardStep::Preferences => 0,
+        }
+    }
+
+    pub fn total_count(&self) -> usize {
         match self.step {
             WizardStep::PositiveTags => self.positive_options.len(),
             WizardStep::NegativeTags => self.negative_options.len(),
@@ -226,39 +244,66 @@ impl OnboardingState {
         }
     }
 
-    pub fn move_up(&mut self) {
-        let len = self.current_list_len();
+    pub fn clear_filter(&mut self) {
+        self.filter_query.clear();
+        self.filter_editing = false;
+        self.cursor = 0;
+    }
+
+    pub fn move_up_filtered(&mut self, tr: &I18n) {
+        let len = self.filtered_indices(tr).len();
         if len == 0 {
+            self.cursor = 0;
             return;
         }
-        if self.cursor == 0 {
+        if self.cursor == 0 || self.cursor >= len {
             self.cursor = len - 1;
         } else {
             self.cursor -= 1;
         }
     }
 
-    pub fn move_down(&mut self) {
-        let len = self.current_list_len();
+    pub fn move_down_filtered(&mut self, tr: &I18n) {
+        let len = self.filtered_indices(tr).len();
         if len == 0 {
+            self.cursor = 0;
             return;
         }
-        self.cursor = (self.cursor + 1) % len;
+        if self.cursor >= len {
+            self.cursor = 0;
+        } else {
+            self.cursor = (self.cursor + 1) % len;
+        }
     }
 
-    pub fn toggle_or_cycle(&mut self, forward: bool) {
+    pub fn page_move_filtered(&mut self, delta: isize, tr: &I18n) {
+        let len = self.filtered_indices(tr).len();
+        if len == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let max_idx = (len - 1) as isize;
+        let current = (self.cursor.min(len - 1)) as isize;
+        self.cursor = (current + delta).clamp(0, max_idx) as usize;
+    }
+
+    pub fn toggle_or_cycle_filtered(&mut self, forward: bool, tr: &I18n) {
+        let indices = self.filtered_indices(tr);
+        let Some(&real_idx) = indices.get(self.cursor) else {
+            return;
+        };
         match self.step {
             WizardStep::PositiveTags => {
-                if let Some(opt) = self.positive_options.get_mut(self.cursor) {
+                if let Some(opt) = self.positive_options.get_mut(real_idx) {
                     opt.selected = !opt.selected;
                 }
             }
             WizardStep::NegativeTags => {
-                if let Some(opt) = self.negative_options.get_mut(self.cursor) {
+                if let Some(opt) = self.negative_options.get_mut(real_idx) {
                     opt.selected = !opt.selected;
                 }
             }
-            WizardStep::Preferences => match self.cursor {
+            WizardStep::Preferences => match real_idx {
                 0 => {
                     self.res_idx = cycle_idx(self.res_idx, self.res_choices.len(), forward);
                 }
@@ -286,13 +331,16 @@ impl OnboardingState {
         let Some(tag) = blocklist::normalize_tag(raw) else {
             return;
         };
+        self.filter_query.clear();
+        self.filter_editing = false;
         let list = match self.step {
             WizardStep::PositiveTags => &mut self.positive_options,
             WizardStep::NegativeTags => &mut self.negative_options,
             WizardStep::Preferences => return,
         };
-        if let Some(existing) = list.iter_mut().find(|o| o.tag.eq_ignore_ascii_case(&tag)) {
-            existing.selected = true;
+        if let Some(pos) = list.iter().position(|o| o.tag.eq_ignore_ascii_case(&tag)) {
+            list[pos].selected = true;
+            self.cursor = pos;
         } else {
             list.push(TagOption {
                 tag,
@@ -311,19 +359,19 @@ impl OnboardingState {
             (WizardStep::NegativeTags, false) => WizardStep::PositiveTags,
             (WizardStep::Preferences, false) => WizardStep::NegativeTags,
         };
-        self.cursor = 0;
+        self.clear_filter();
     }
 
     pub fn next_step(&mut self) -> bool {
         match self.step {
             WizardStep::PositiveTags => {
                 self.step = WizardStep::NegativeTags;
-                self.cursor = 0;
+                self.clear_filter();
                 false
             }
             WizardStep::NegativeTags => {
                 self.step = WizardStep::Preferences;
-                self.cursor = 0;
+                self.clear_filter();
                 false
             }
             WizardStep::Preferences => true,
@@ -335,11 +383,11 @@ impl OnboardingState {
             WizardStep::PositiveTags => {}
             WizardStep::NegativeTags => {
                 self.step = WizardStep::PositiveTags;
-                self.cursor = 0;
+                self.clear_filter();
             }
             WizardStep::Preferences => {
                 self.step = WizardStep::NegativeTags;
-                self.cursor = 0;
+                self.clear_filter();
             }
         }
     }
@@ -371,16 +419,23 @@ impl OnboardingState {
     }
 }
 
-pub fn persist_onboarding(
+pub fn persist_onboarding_to_paths(
     app_cfg: &mut AppConfig,
     outcome: &OnboardingOutcome,
+    cfg_path: &std::path::Path,
+    blocklist_path: &std::path::Path,
+    api_key_path: Option<&std::path::Path>,
 ) -> Result<(), String> {
     app_cfg.tui_initialized = Some(true);
     app_cfg.positive_tags = outcome.positive_tags.clone();
     app_cfg.res = Some(outcome.res.clone());
     app_cfg.ratio = Some(outcome.ratio.clone());
     app_cfg.purity = Some(outcome.purity.clone());
-    if outcome.purity != "100" && app_cfg.categories.is_none() {
+    let has_people_tag = outcome
+        .positive_tags
+        .iter()
+        .any(|t| tags::category_for_tag(t) == Some("people"));
+    if (outcome.purity != "100" || has_people_tag) && app_cfg.categories.is_none() {
         app_cfg.categories = Some("111".to_string());
     }
     app_cfg.ai_art = Some(outcome.include_ai);
@@ -394,18 +449,18 @@ pub fn persist_onboarding(
             .iter()
             .any(|kept| kept.eq_ignore_ascii_case(t))
     });
-    config::save_app_config(app_cfg).map_err(|e| e.to_string())?;
+    config::save_app_config_to_path(cfg_path, app_cfg).map_err(|e| e.to_string())?;
 
-    let mut managed = blocklist::load_managed_blocklist()?;
+    let mut managed = blocklist::load_managed_blocklist_from_path(blocklist_path)?;
     let mut synced_tags = outcome.negative_tags.clone();
     synced_tags.sort();
     synced_tags.dedup();
     managed.tags = synced_tags;
-    blocklist::save_managed_blocklist_to_path(&config::blocklist_file(), &managed)
+    blocklist::save_managed_blocklist_to_path(blocklist_path, &managed)
         .map_err(|e| e.to_string())?;
 
-    if let Some(ref key) = outcome.new_api_key {
-        config::save_api_key_securely(key).map_err(|e| format!("{:?}", e))?;
+    if let (Some(key), Some(key_path)) = (&outcome.new_api_key, api_key_path) {
+        config::save_api_key_to_path(key_path, key).map_err(|e| format!("{:?}", e))?;
     }
 
     Ok(())
@@ -430,11 +485,13 @@ mod tests {
 
     #[test]
     fn onboarding_wizard_toggles_tags_adds_custom_and_cycles_prefs() {
+        let tr = I18n::load(Some("en"));
         let cfg = AppConfig::default();
         let mut wiz = OnboardingState::from_existing(&cfg, &["furry".to_string()], false);
         assert_eq!(wiz.step, WizardStep::PositiveTags);
-        wiz.toggle_or_cycle(true); // select "anime"
-        wiz.add_custom_tag("Vaporwave");
+        wiz.toggle_or_cycle_filtered(true, &tr); // select first catalog tag ("women")
+        wiz.add_custom_tag("Vaporwave"); // already in catalog, selects it
+        wiz.add_custom_tag("My Custom Tag");
         assert!(!wiz.next_step());
         assert_eq!(wiz.step, WizardStep::NegativeTags);
         assert!(
@@ -444,19 +501,47 @@ mod tests {
         );
         assert!(!wiz.next_step());
         assert_eq!(wiz.step, WizardStep::Preferences);
-        wiz.toggle_or_cycle(true); // res 1920x1080 -> 2560x1440
-        wiz.move_down(); // ratio
-        wiz.move_down(); // purity
-        wiz.toggle_or_cycle(true); // SFW -> Sketchy
-        wiz.toggle_or_cycle(true); // Sketchy -> NSFW + Sketchy (011)
+        wiz.toggle_or_cycle_filtered(true, &tr); // res 1920x1080 -> 2560x1440
+        wiz.move_down_filtered(&tr); // ratio
+        wiz.move_down_filtered(&tr); // purity
+        wiz.toggle_or_cycle_filtered(true, &tr); // SFW -> Sketchy
+        wiz.toggle_or_cycle_filtered(true, &tr); // Sketchy -> NSFW + Sketchy (011)
         assert!(wiz.next_step());
 
         let out = wiz.finish(None);
-        assert!(out.positive_tags.contains(&"anime".to_string()));
+        assert!(out.positive_tags.contains(&"women".to_string()));
         assert!(out.positive_tags.contains(&"vaporwave".to_string()));
+        assert!(out.positive_tags.contains(&"my custom tag".to_string()));
         assert!(out.negative_tags.contains(&"furry".to_string()));
         assert_eq!(out.res, "2560x1440");
         assert_eq!(out.purity, "011");
+    }
+
+    #[test]
+    fn onboarding_filter_toggles_filtered_item_and_clears_on_step_switch() {
+        let zh = I18n::load(Some("zh_CN"));
+        let cfg = AppConfig::default();
+        let mut wiz = OnboardingState::from_existing(&cfg, &[], false);
+
+        // Filter using localized Chinese label for "asian"
+        let zh_asian = zh.tui_tag_labels.get("asian").unwrap().clone();
+        wiz.filter_query = zh_asian;
+        wiz.filter_editing = true;
+        let indices = wiz.filtered_indices(&zh);
+        assert_eq!(indices.len(), 1);
+        assert_eq!(wiz.positive_options[indices[0]].tag, "asian");
+
+        wiz.cursor = 0;
+        wiz.toggle_or_cycle_filtered(true, &zh);
+        assert!(wiz.positive_options[indices[0]].selected);
+        assert_eq!(wiz.selected_count(), 1);
+
+        // Switching step clears filter
+        wiz.jump_step(true);
+        assert_eq!(wiz.step, WizardStep::NegativeTags);
+        assert!(wiz.filter_query.is_empty());
+        assert!(!wiz.filter_editing);
+        assert_eq!(wiz.cursor, 0);
     }
 
     #[test]
@@ -470,5 +555,142 @@ mod tests {
         let out = wiz.finish(None);
         assert_eq!(out.res, "3000x2000");
         assert_eq!(out.ratio, "3x2");
+    }
+
+    #[test]
+    fn jump_step_cycles_forward_and_backward() {
+        let mut wiz = OnboardingState::from_existing(&AppConfig::default(), &[], false);
+        assert_eq!(wiz.step, WizardStep::PositiveTags);
+        wiz.jump_step(true);
+        assert_eq!(wiz.step, WizardStep::NegativeTags);
+        wiz.jump_step(true);
+        assert_eq!(wiz.step, WizardStep::Preferences);
+        wiz.jump_step(true);
+        assert_eq!(wiz.step, WizardStep::PositiveTags);
+        wiz.jump_step(false);
+        assert_eq!(wiz.step, WizardStep::Preferences);
+    }
+
+    #[test]
+    fn persist_onboarding_syncs_blocklist_and_prunes_unchecked_config_tags() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("wallhaven-dl-onboard-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cfg_path = dir.join("config.toml");
+        let blocklist_path = dir.join("blocklist.toml");
+        let key_path = dir.join("api_key");
+
+        let mut app_cfg = AppConfig::default();
+        app_cfg.blocklist.tags = vec!["old_cfg_tag".to_string(), "kept_tag".to_string()];
+
+        let outcome = OnboardingOutcome {
+            positive_tags: vec!["anime".to_string()],
+            negative_tags: vec!["kept_tag".to_string(), "new_tag".to_string()],
+            res: "2560x1440".to_string(),
+            ratio: "16x9".to_string(),
+            purity: "011".to_string(),
+            include_ai: false,
+            backend: "awww".to_string(),
+            new_api_key: Some("secret-token".to_string()),
+        };
+
+        persist_onboarding_to_paths(
+            &mut app_cfg,
+            &outcome,
+            &cfg_path,
+            &blocklist_path,
+            Some(&key_path),
+        )
+        .unwrap();
+
+        let saved_cfg = config::load_app_config_from_path(&cfg_path).unwrap();
+        assert_eq!(saved_cfg.tui_initialized, Some(true));
+        assert_eq!(saved_cfg.purity.as_deref(), Some("011"));
+        assert_eq!(saved_cfg.categories.as_deref(), Some("111"));
+        assert_eq!(saved_cfg.blocklist.tags, vec!["kept_tag".to_string()]);
+
+        let saved_bl = blocklist::load_managed_blocklist_from_path(&blocklist_path).unwrap();
+        assert_eq!(
+            saved_bl.tags,
+            vec!["kept_tag".to_string(), "new_tag".to_string()]
+        );
+
+        let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&key_path).unwrap(), "secret-token");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_onboarding_enables_all_categories_for_people_tags_when_unset() {
+        let dir = std::env::temp_dir().join(format!(
+            "wallhaven-dl-onboard-people-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cfg_path = dir.join("config.toml");
+        let blocklist_path = dir.join("blocklist.toml");
+
+        // SFW + people tag ("women") with unset categories -> enables "111"
+        let mut cfg_unset = AppConfig::default();
+        let outcome_people = OnboardingOutcome {
+            positive_tags: vec!["women".to_string()],
+            negative_tags: vec![],
+            res: "1920x1080".to_string(),
+            ratio: "16x9".to_string(),
+            purity: "100".to_string(),
+            include_ai: false,
+            backend: "auto".to_string(),
+            new_api_key: None,
+        };
+        persist_onboarding_to_paths(
+            &mut cfg_unset,
+            &outcome_people,
+            &cfg_path,
+            &blocklist_path,
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg_unset.categories.as_deref(), Some("111"));
+
+        // Explicit categories already set -> preserved even with people tag
+        let mut cfg_explicit = AppConfig {
+            categories: Some("010".to_string()),
+            ..Default::default()
+        };
+        persist_onboarding_to_paths(
+            &mut cfg_explicit,
+            &outcome_people,
+            &cfg_path,
+            &blocklist_path,
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg_explicit.categories.as_deref(), Some("010"));
+
+        // SFW + non-people tag with unset categories -> stays None
+        let mut cfg_non_people = AppConfig::default();
+        let outcome_anime = OnboardingOutcome {
+            positive_tags: vec!["anime".to_string()],
+            ..outcome_people
+        };
+        persist_onboarding_to_paths(
+            &mut cfg_non_people,
+            &outcome_anime,
+            &cfg_path,
+            &blocklist_path,
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg_non_people.categories, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

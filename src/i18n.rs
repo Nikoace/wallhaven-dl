@@ -23,6 +23,7 @@ pub struct I18n {
     pub warn_no_wallpaper_backend: String,
     pub warn_wallpaper_apply_failed: String,
     pub err_empty_key: String,
+    pub err_key_save_io: String,
     pub err_lock_io: String,
     pub err_invalid_arg: String,
     pub err_config_load: String,
@@ -66,11 +67,17 @@ pub struct I18n {
     pub dry_run_item: String,
     // TUI strings
     pub tui_title: String,
-    pub tui_tab_all: String,
     pub tui_tab_top: String,
     pub tui_tab_hot: String,
     pub tui_tab_local: String,
     pub tui_tab_search: String,
+    pub tui_tag_picker_title: String,
+    pub tui_tag_picker_hint: String,
+    pub tui_tag_picker_footer: String,
+    pub tui_tag_picker_builtin_badge: String,
+    pub tui_tag_picker_search_fallback: String,
+    pub tui_tag_pinned: String,
+    pub tui_tag_unpinned: String,
     pub tui_list_title: String,
     pub tui_preview_title: String,
     pub tui_grid_title: String,
@@ -137,7 +144,11 @@ pub struct I18n {
     pub wizard_installed_tag: String,
     pub wizard_footer_tags: String,
     pub wizard_footer_prefs: String,
+    pub wizard_filter_placeholder: String,
+    pub wizard_filter_empty: String,
+    pub wizard_filter_stats: String,
     pub wizard_saved: String,
+    pub tui_tag_categories: HashMap<String, String>,
     pub tui_tag_labels: HashMap<String, String>,
 }
 
@@ -176,9 +187,46 @@ impl I18n {
         tr
     }
 
+    fn normalize_tag_words(s: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut current = String::new();
+
+        for ch in s.chars() {
+            if ch == '&' {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+                words.push("and".to_string());
+            } else if ch.is_alphanumeric() {
+                for lc in ch.to_lowercase() {
+                    current.push(lc);
+                }
+            } else if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        if !current.is_empty() {
+            words.push(current);
+        }
+        words
+    }
+
+    fn label_matches_tag(label: &str, tag: &str) -> bool {
+        if label.eq_ignore_ascii_case(tag) {
+            return true;
+        }
+        if !label.is_ascii() {
+            return false;
+        }
+        let norm_label = Self::normalize_tag_words(label);
+        let norm_tag = Self::normalize_tag_words(tag);
+        !norm_label.is_empty() && norm_label == norm_tag
+    }
+
     pub fn tag_label(&self, tag: &str) -> String {
-        if let Some(label) = self.tui_tag_labels.get(tag) {
-            if label.eq_ignore_ascii_case(tag) {
+        let key = tag.to_lowercase();
+        if let Some(label) = self.tui_tag_labels.get(&key) {
+            if Self::label_matches_tag(label, tag) {
                 label.clone()
             } else {
                 format!("{} ({})", label, tag)
@@ -186,6 +234,13 @@ impl I18n {
         } else {
             tag.to_string()
         }
+    }
+
+    pub fn tag_category_label<'a>(&'a self, cat: &'a str) -> &'a str {
+        self.tui_tag_categories
+            .get(cat)
+            .map(String::as_str)
+            .unwrap_or(cat)
     }
 
     fn detect_lang_from_values(
@@ -240,6 +295,25 @@ impl I18n {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    fn extract_placeholders(template: &str) -> BTreeSet<String> {
+        let mut set = BTreeSet::new();
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            let after = &rest[open + 1..];
+            if let Some(close) = after.find('}') {
+                let key = &after[..close];
+                if !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    set.insert(key.to_string());
+                }
+                rest = &after[close + 1..];
+            } else {
+                break;
+            }
+        }
+        set
+    }
 
     #[test]
     fn embedded_locales_are_valid_and_in_sync() {
@@ -248,11 +322,27 @@ mod tests {
 
         let en: serde_json::Value = serde_json::from_str(EN_JSON).unwrap();
         let zh: serde_json::Value = serde_json::from_str(ZH_CN_JSON).unwrap();
-        let mut ek: Vec<&String> = en.as_object().unwrap().keys().collect();
-        let mut zk: Vec<&String> = zh.as_object().unwrap().keys().collect();
+        let en_obj = en.as_object().unwrap();
+        let zh_obj = zh.as_object().unwrap();
+
+        let mut ek: Vec<&String> = en_obj.keys().collect();
+        let mut zk: Vec<&String> = zh_obj.keys().collect();
         ek.sort();
         zk.sort();
         assert_eq!(ek, zk, "locale key sets differ between en and zh_CN");
+
+        for (k, en_val) in en_obj {
+            if let (Some(en_s), Some(zh_s)) =
+                (en_val.as_str(), zh_obj.get(k).and_then(|v| v.as_str()))
+            {
+                assert_eq!(
+                    extract_placeholders(en_s),
+                    extract_placeholders(zh_s),
+                    "placeholder mismatch for key '{}'",
+                    k
+                );
+            }
+        }
 
         let mut et: Vec<&String> = en_tr.tui_tag_labels.keys().collect();
         let mut zt: Vec<&String> = zh_tr.tui_tag_labels.keys().collect();
@@ -262,6 +352,65 @@ mod tests {
             et, zt,
             "tui_tag_labels key sets differ between en and zh_CN"
         );
+
+        let mut ec: Vec<&String> = en_tr.tui_tag_categories.keys().collect();
+        let mut zc: Vec<&String> = zh_tr.tui_tag_categories.keys().collect();
+        ec.sort();
+        zc.sort();
+        assert_eq!(
+            ec, zc,
+            "tui_tag_categories key sets differ between en and zh_CN"
+        );
+    }
+
+    #[test]
+    fn tag_label_formats_known_and_unknown_tags() {
+        let en = I18n::from_code("en");
+        assert_eq!(en.tag_label("anime"), "Anime");
+        assert_eq!(en.tag_label("custom-tag"), "custom-tag");
+
+        let zh = I18n::from_code("zh_cn");
+        let zh_anime = zh.tui_tag_labels.get("anime").unwrap();
+        assert_eq!(zh.tag_label("anime"), format!("{} (anime)", zh_anime));
+        assert_eq!(zh.tag_label("custom-tag"), "custom-tag");
+    }
+
+    #[test]
+    fn tag_label_lookup_is_case_insensitive_for_mixed_case_tags() {
+        let en = I18n::from_code("en");
+        assert_eq!(en.tag_label("Anime"), "Anime");
+        assert_eq!(en.tag_label("WOMEN"), "Women");
+        assert_eq!(en.tag_label("Honkai Star Rail"), "Honkai: Star Rail");
+        assert_eq!(en.tag_label("3D"), "3D Render (3D)");
+
+        let zh = I18n::from_code("zh_cn");
+        let zh_anime = zh.tui_tag_labels.get("anime").unwrap();
+        let zh_women = zh.tui_tag_labels.get("women").unwrap();
+        assert_eq!(zh.tag_label("Anime"), format!("{} (Anime)", zh_anime));
+        assert_eq!(zh.tag_label("Women"), format!("{} (Women)", zh_women));
+    }
+
+    #[test]
+    fn tag_label_skips_redundant_suffix_for_punctuation_and_ampersand() {
+        let en = I18n::from_code("en");
+        assert_eq!(en.tag_label("honkai star rail"), "Honkai: Star Rail");
+        assert_eq!(en.tag_label("nier automata"), "NieR: Automata");
+        assert_eq!(en.tag_label("black and white"), "Black & White");
+        assert_eq!(en.tag_label("3d"), "3D Render (3d)");
+
+        let zh = I18n::from_code("zh_cn");
+        let zh_hsr = zh.tui_tag_labels.get("honkai star rail").unwrap();
+        let zh_bw = zh.tui_tag_labels.get("black and white").unwrap();
+        let zh_3d = zh.tui_tag_labels.get("3d").unwrap();
+        assert_eq!(
+            zh.tag_label("honkai star rail"),
+            format!("{} (honkai star rail)", zh_hsr)
+        );
+        assert_eq!(
+            zh.tag_label("black and white"),
+            format!("{} (black and white)", zh_bw)
+        );
+        assert_eq!(zh.tag_label("3d"), format!("{} (3d)", zh_3d));
     }
 
     #[test]

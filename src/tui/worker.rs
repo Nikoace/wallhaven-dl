@@ -8,12 +8,14 @@ use crate::wallpaper;
 use image::DynamicImage;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 const IMAGE_POOL_WORKERS: usize = 4;
 const MAX_HD_CACHE_FILES: usize = 30;
+static COPY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub enum WorkerCommand {
     UpdateApiKey(Option<String>),
@@ -167,7 +169,7 @@ pub fn spawn_worker(initial_api_key: Option<String>, lang: Option<String>) -> Wo
                             let _ = evt_clone.send(WorkerEvent::ImageLoaded {
                                 key,
                                 image: resized,
-                                is_hd: false,
+                                is_hd: true,
                             });
                         } else {
                             let _ = evt_clone.send(WorkerEvent::ImageFailed { key });
@@ -298,7 +300,8 @@ fn copy_cached_atomic(src: &std::path::Path, dest: &std::path::Path) -> Result<P
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "wallpaper".to_string());
-    let tmp = parent.join(format!(".{}.{}.part", name, std::process::id()));
+    let seq = COPY_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{}.{}.{}.part", name, std::process::id(), seq));
     let res = (|| -> Result<PathBuf, String> {
         std::fs::copy(src, &tmp).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
@@ -336,5 +339,71 @@ fn prune_hd_cache(dir: &std::path::Path, max_keep: usize) {
     hd_files.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
     for (_, old_path) in hd_files.into_iter().skip(max_keep) {
         let _ = std::fs::remove_file(old_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::time::{Duration, SystemTime};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wallhaven-dl-worker-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn copy_cached_atomic_copies_bytes_without_leaving_part_files() {
+        let dir = temp_dir("copy");
+        let src = dir.join("hd-abc.png");
+        let dest = dir.join("wallhaven-abc-1920x1080.png");
+        std::fs::write(&src, b"png-payload").unwrap();
+
+        copy_cached_atomic(&src, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"png-payload");
+
+        let leftover_parts: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftover_parts.is_empty());
+
+        assert!(copy_cached_atomic(&dir.join("missing.png"), &dest).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_hd_cache_keeps_newest_hd_files_and_ignores_thumbs() {
+        let dir = temp_dir("prune");
+        for i in 0..5u64 {
+            let p = dir.join(format!("hd-item{}.jpg", i));
+            let f = File::create(&p).unwrap();
+            f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 + i * 10))
+                .unwrap();
+        }
+        let t1 = dir.join("thumb-a.jpg");
+        let t2 = dir.join("thumb-b.jpg");
+        std::fs::write(&t1, b"t1").unwrap();
+        std::fs::write(&t2, b"t2").unwrap();
+
+        prune_hd_cache(&dir, 2);
+
+        assert!(!dir.join("hd-item0.jpg").exists());
+        assert!(!dir.join("hd-item1.jpg").exists());
+        assert!(!dir.join("hd-item2.jpg").exists());
+        assert!(dir.join("hd-item3.jpg").exists());
+        assert!(dir.join("hd-item4.jpg").exists());
+        assert!(t1.exists());
+        assert!(t2.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

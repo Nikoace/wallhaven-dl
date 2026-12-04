@@ -1,6 +1,7 @@
 pub mod app;
 pub mod onboarding;
 pub mod render;
+pub mod tags;
 pub mod worker;
 
 use crate::i18n::I18n;
@@ -88,6 +89,9 @@ fn handle_key(app: &mut TuiApp, key: KeyEvent, pending_wizard_key: &mut Option<S
         AppMode::SearchInput(_) => {
             handle_search_key(app, key, tr);
         }
+        AppMode::TagPicker(_) => {
+            handle_tag_picker_key(app, key, tr);
+        }
         AppMode::ConfirmDelete(path) => {
             if key.kind != KeyEventKind::Press {
                 return;
@@ -99,17 +103,29 @@ fn handle_key(app: &mut TuiApp, key: KeyEvent, pending_wizard_key: &mut Option<S
                 app.mode = AppMode::Browse;
             }
         }
-        AppMode::Help => {
-            if key.kind != KeyEventKind::Press {
-                return;
+        AppMode::Help(offset) => match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter
+                if key.kind == KeyEventKind::Press =>
+            {
+                app.mode = AppMode::Browse;
             }
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter => {
-                    app.mode = AppMode::Browse;
-                }
-                _ => {}
+            KeyCode::Down | KeyCode::Char('j') => {
+                *offset = offset.saturating_add(1);
             }
-        }
+            KeyCode::Up | KeyCode::Char('k') => {
+                *offset = offset.saturating_sub(1);
+            }
+            KeyCode::PageDown => {
+                *offset = offset.saturating_add(5);
+            }
+            KeyCode::PageUp => {
+                *offset = offset.saturating_sub(5);
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                *offset = 0;
+            }
+            _ => {}
+        },
         AppMode::Browse => {
             handle_browse_key(app, key, tr);
         }
@@ -140,7 +156,10 @@ fn handle_onboarding_key(
             KeyCode::Backspace => {
                 buf.pop();
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
                 buf.push(c);
             }
             _ => {}
@@ -158,16 +177,18 @@ fn handle_onboarding_key(
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
                 let entered = std::mem::take(key_buf);
                 wiz.editing_api_key = None;
-                if !entered.trim().is_empty() {
-                    submitted_key = Some(entered.trim().to_string());
-                    wiz.has_saved_api_key = true;
-                    wiz.cursor = PREF_ROW_SAVE;
+                let trimmed = entered.trim();
+                if !trimmed.is_empty() {
+                    submitted_key = Some(trimmed.to_string());
                 }
             }
             KeyCode::Backspace => {
                 key_buf.pop();
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
                 key_buf.push(c);
             }
             _ => {}
@@ -176,6 +197,10 @@ fn handle_onboarding_key(
             && app.save_inline_api_key(&k, tr)
         {
             *pending_wizard_key = None;
+            if let AppMode::Onboarding(ref mut wiz) = app.mode {
+                wiz.has_saved_api_key = true;
+                wiz.cursor = PREF_ROW_SAVE;
+            }
         }
         return;
     }
@@ -188,13 +213,59 @@ fn handle_onboarding_key(
         return;
     }
 
+    if wiz.filter_editing
+        && matches!(
+            wiz.step,
+            WizardStep::PositiveTags | WizardStep::NegativeTags
+        )
+    {
+        match key.code {
+            KeyCode::Esc if is_press => wiz.clear_filter(),
+            KeyCode::Enter if is_press => {
+                wiz.filter_editing = false;
+            }
+            KeyCode::Up => wiz.move_up_filtered(tr),
+            KeyCode::Down => wiz.move_down_filtered(tr),
+            KeyCode::PageUp => wiz.page_move_filtered(-10, tr),
+            KeyCode::PageDown => wiz.page_move_filtered(10, tr),
+            KeyCode::Backspace => {
+                wiz.filter_query.pop();
+                wiz.cursor = 0;
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                wiz.filter_query.push(c);
+                wiz.cursor = 0;
+            }
+            _ => {}
+        }
+        return;
+    }
+
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => wiz.move_up(),
-        KeyCode::Down | KeyCode::Char('j') => wiz.move_down(),
+        KeyCode::Up | KeyCode::Char('k') => wiz.move_up_filtered(tr),
+        KeyCode::Down | KeyCode::Char('j') => wiz.move_down_filtered(tr),
+        KeyCode::PageUp => wiz.page_move_filtered(-10, tr),
+        KeyCode::PageDown => wiz.page_move_filtered(10, tr),
+        KeyCode::Char('/')
+            if is_press
+                && matches!(
+                    wiz.step,
+                    WizardStep::PositiveTags | WizardStep::NegativeTags
+                ) =>
+        {
+            wiz.filter_editing = true;
+        }
         KeyCode::Esc if is_press => {
-            app.mode = AppMode::Browse;
-            if app.items.is_empty() && !app.loading_search {
-                app.trigger_search(tr);
+            if !wiz.filter_query.is_empty() {
+                wiz.clear_filter();
+            } else {
+                app.mode = AppMode::Browse;
+                if app.items.is_empty() && !app.loading_search {
+                    app.trigger_search(tr);
+                }
             }
         }
         KeyCode::Tab if is_press => wiz.jump_step(true),
@@ -204,7 +275,7 @@ fn handle_onboarding_key(
                 let outcome = wiz.finish(pending_wizard_key.take());
                 app.apply_onboarding_outcome(outcome, tr);
             } else {
-                wiz.toggle_or_cycle(true);
+                wiz.toggle_or_cycle_filtered(true, tr);
             }
         }
         KeyCode::Char('+') | KeyCode::Char('i')
@@ -218,14 +289,14 @@ fn handle_onboarding_key(
         }
         KeyCode::Left if is_press => {
             if wiz.step == WizardStep::Preferences {
-                wiz.toggle_or_cycle(false);
+                wiz.toggle_or_cycle_filtered(false, tr);
             } else {
                 wiz.prev_step();
             }
         }
         KeyCode::Right if is_press => {
             if wiz.step == WizardStep::Preferences {
-                wiz.toggle_or_cycle(true);
+                wiz.toggle_or_cycle_filtered(true, tr);
             } else {
                 let _ = wiz.next_step();
             }
@@ -237,6 +308,99 @@ fn handle_onboarding_key(
             } else if wiz.next_step() {
                 let outcome = wiz.finish(pending_wizard_key.take());
                 app.apply_onboarding_outcome(outcome, tr);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn step_cursor_wrap(cursor: &mut usize, len: usize, forward: bool) {
+    if len == 0 {
+        *cursor = 0;
+    } else if forward {
+        *cursor = if *cursor >= len {
+            0
+        } else {
+            (*cursor + 1) % len
+        };
+    } else if *cursor == 0 || *cursor >= len {
+        *cursor = len - 1;
+    } else {
+        *cursor -= 1;
+    }
+}
+
+fn step_cursor_clamped(cursor: &mut usize, len: usize, delta: isize) {
+    if len == 0 {
+        *cursor = 0;
+    } else {
+        let cur = (*cursor).min(len - 1) as isize;
+        *cursor = (cur + delta).clamp(0, (len - 1) as isize) as usize;
+    }
+}
+
+fn handle_tag_picker_key(app: &mut TuiApp, key: KeyEvent, tr: &I18n) {
+    let is_press = key.kind == KeyEventKind::Press;
+    let len = match &app.mode {
+        AppMode::TagPicker(picker) => {
+            tags::build_picker_entries(&picker.query, &app.app_cfg.positive_tags, tr).len()
+        }
+        _ => return,
+    };
+
+    match key.code {
+        KeyCode::Esc if is_press => {
+            app.mode = AppMode::Browse;
+        }
+        KeyCode::Enter if is_press => {
+            app.confirm_tag_picker(tr);
+        }
+        KeyCode::Tab if is_press => {
+            app.toggle_pin_in_tag_picker(tr);
+        }
+        KeyCode::Up => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                step_cursor_wrap(&mut picker.cursor, len, false);
+            }
+        }
+        KeyCode::Down => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                step_cursor_wrap(&mut picker.cursor, len, true);
+            }
+        }
+        KeyCode::PageUp => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                step_cursor_clamped(&mut picker.cursor, len, -10);
+            }
+        }
+        KeyCode::PageDown => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                step_cursor_clamped(&mut picker.cursor, len, 10);
+            }
+        }
+        KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                step_cursor_wrap(&mut picker.cursor, len, false);
+            }
+        }
+        KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                step_cursor_wrap(&mut picker.cursor, len, true);
+            }
+        }
+        KeyCode::Backspace => {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                picker.query.pop();
+                picker.cursor = 0;
+            }
+        }
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            if let AppMode::TagPicker(ref mut picker) = app.mode {
+                picker.query.push(c);
+                picker.cursor = 0;
             }
         }
         _ => {}
@@ -258,7 +422,10 @@ fn handle_search_key(app: &mut TuiApp, key: KeyEvent, tr: &I18n) {
         KeyCode::Backspace => {
             buf.pop();
         }
-        KeyCode::Char(c) => {
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
             buf.push(c);
         }
         _ => {}
@@ -323,8 +490,9 @@ fn handle_browse_key(app: &mut TuiApp, key: KeyEvent, tr: &I18n) {
     match key.code {
         KeyCode::Esc if app.view_mode == ViewMode::Fullscreen => app.toggle_fullscreen(),
         KeyCode::Char('q') => app.should_quit = true,
-        KeyCode::Char('?') => app.mode = AppMode::Help,
+        KeyCode::Char('?') => app.mode = AppMode::Help(0),
         KeyCode::Char('s') => app.open_settings_wizard(),
+        KeyCode::Char('t') => app.open_tag_picker(),
         KeyCode::Char('/') => app.mode = AppMode::SearchInput(String::new()),
         KeyCode::Tab => app.switch_tab(true, tr),
         KeyCode::BackTab => app.switch_tab(false, tr),
@@ -353,5 +521,473 @@ fn handle_browse_key(app: &mut TuiApp, key: KeyEvent, tr: &I18n) {
         KeyCode::Char('x') => app.prompt_delete_local(),
         KeyCode::Char('u') => app.rollback_previous_wallpaper(tr),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::WallpaperInfo;
+
+    fn key_evt(code: KeyCode, kind: KeyEventKind) -> KeyEvent {
+        let mut ev = KeyEvent::new(code, KeyModifiers::NONE);
+        ev.kind = kind;
+        ev
+    }
+
+    #[test]
+    fn browse_key_allows_repeat_for_navigation_but_blocks_repeat_for_actions() {
+        let tr = I18n::load(Some("en"));
+        let dir = std::env::temp_dir().join(format!("wallhaven-dl-mod-nav-{}", std::process::id()));
+        let (mut app, rx) =
+            TuiApp::new_for_test(Picker::from_fontsize((8, 16)), false, vec![], vec![], dir);
+        app.items = (0..5)
+            .map(|i| WallpaperInfo {
+                id: format!("id{}", i),
+                ..Default::default()
+            })
+            .collect();
+        let mut pending_key = None;
+
+        // Repeat on 'j' must advance selection
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('j'), KeyEventKind::Repeat),
+            &mut pending_key,
+            &tr,
+        );
+        assert_eq!(app.selected, 1);
+
+        // Repeat on destructive/action keys must be ignored
+        for code in [
+            KeyCode::Char('q'),
+            KeyCode::Char('b'),
+            KeyCode::Char('d'),
+            KeyCode::Char('S'),
+            KeyCode::Char('P'),
+        ] {
+            handle_key(
+                &mut app,
+                key_evt(code, KeyEventKind::Repeat),
+                &mut pending_key,
+                &tr,
+            );
+        }
+        assert!(!app.should_quit);
+        assert_eq!(app.items.len(), 5);
+        assert!(rx.try_iter().count() == 0);
+
+        // Press 'f' toggles fullscreen, Esc exits fullscreen
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('f'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert_eq!(app.view_mode, ViewMode::Fullscreen);
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Esc, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert_eq!(app.view_mode, ViewMode::Split);
+    }
+
+    #[test]
+    fn onboarding_key_tab_jumps_steps_and_allows_backspace_repeat() {
+        let tr = I18n::load(Some("en"));
+        let dir = std::env::temp_dir().join(format!("wallhaven-dl-mod-wiz-{}", std::process::id()));
+        let (mut app, _rx) =
+            TuiApp::new_for_test(Picker::from_fontsize((8, 16)), false, vec![], vec![], dir);
+        app.open_settings_wizard();
+        let mut pending_key = None;
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Tab, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.step == WizardStep::NegativeTags
+        ));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Tab, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.step == WizardStep::Preferences
+        ));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Tab, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.step == WizardStep::PositiveTags
+        ));
+
+        // Open custom tag input, type "ab", hold Backspace (Repeat) -> "a"
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('+'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('a'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('b'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Backspace, KeyEventKind::Repeat),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.custom_input.as_deref() == Some("a")
+        ));
+    }
+
+    #[test]
+    fn browse_t_opens_tag_picker_and_filters_and_closes() {
+        let tr = I18n::load(Some("en"));
+        let dir =
+            std::env::temp_dir().join(format!("wallhaven-dl-mod-pick-{}", std::process::id()));
+        let (mut app, _rx) =
+            TuiApp::new_for_test(Picker::from_fontsize((8, 16)), false, vec![], vec![], dir);
+        let mut pending_key = None;
+
+        // Open tag picker with 't'
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('t'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::TagPicker(_)));
+
+        // Type "women" -> query updates and cursor resets
+        for c in ['w', 'o', 'm', 'e', 'n'] {
+            handle_key(
+                &mut app,
+                key_evt(KeyCode::Char(c), KeyEventKind::Press),
+                &mut pending_key,
+                &tr,
+            );
+        }
+        assert!(matches!(
+            &app.mode,
+            AppMode::TagPicker(p) if p.query == "women" && p.cursor == 0
+        ));
+
+        // Esc closes back to Browse without searching
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Esc, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Browse));
+
+        // Re-open, type "women", press Enter -> opens CustomSearch("women")
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('t'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        for c in ['w', 'o', 'm', 'e', 'n'] {
+            handle_key(
+                &mut app,
+                key_evt(KeyCode::Char(c), KeyEventKind::Press),
+                &mut pending_key,
+                &tr,
+            );
+        }
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Enter, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Browse));
+        assert_eq!(
+            app.tabs[app.active_tab],
+            crate::tui::app::TabKind::CustomSearch("women".to_string())
+        );
+    }
+
+    #[test]
+    fn onboarding_slash_filter_edits_locks_toggles_and_double_esc_exits() {
+        let tr = I18n::load(Some("en"));
+        let dir =
+            std::env::temp_dir().join(format!("wallhaven-dl-mod-wizflt-{}", std::process::id()));
+        let (mut app, _rx) =
+            TuiApp::new_for_test(Picker::from_fontsize((8, 16)), false, vec![], vec![], dir);
+        app.open_settings_wizard();
+        let mut pending_key = None;
+
+        // '/' enters filter_editing
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('/'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.filter_editing
+        ));
+
+        // Typing 'j', 'k', 's', 'a' goes to filter_query, not navigation
+        for c in ['j', 'd', 'm'] {
+            handle_key(
+                &mut app,
+                key_evt(KeyCode::Char(c), KeyEventKind::Press),
+                &mut pending_key,
+                &tr,
+            );
+        }
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.filter_query == "jdm" && w.filter_editing
+        ));
+
+        // Enter locks filter so Space toggles the filtered item ("jdm")
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Enter, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if !w.filter_editing && w.filter_query == "jdm"
+        ));
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char(' '), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.positive_options.iter().any(|o| o.tag == "jdm" && o.selected)
+        ));
+
+        // First Esc clears active filter while remaining in wizard
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Esc, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.filter_query.is_empty() && !w.filter_editing
+        ));
+
+        // Second Esc exits wizard back to Browse
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Esc, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Browse));
+    }
+
+    #[test]
+    fn step_cursor_wrap_and_clamped_handle_empty_and_nonempty_lists() {
+        // Empty list always resets to 0
+        let mut cursor = 5;
+        step_cursor_wrap(&mut cursor, 0, true);
+        assert_eq!(cursor, 0);
+        cursor = 3;
+        step_cursor_wrap(&mut cursor, 0, false);
+        assert_eq!(cursor, 0);
+        cursor = 4;
+        step_cursor_clamped(&mut cursor, 0, 10);
+        assert_eq!(cursor, 0);
+        cursor = 4;
+        step_cursor_clamped(&mut cursor, 0, -10);
+        assert_eq!(cursor, 0);
+
+        // Non-empty wrap forward & backward (including out-of-bounds recovery)
+        cursor = 0;
+        step_cursor_wrap(&mut cursor, 3, false);
+        assert_eq!(cursor, 2);
+        step_cursor_wrap(&mut cursor, 3, true);
+        assert_eq!(cursor, 0);
+        step_cursor_wrap(&mut cursor, 3, true);
+        assert_eq!(cursor, 1);
+        cursor = 99;
+        step_cursor_wrap(&mut cursor, 3, true);
+        assert_eq!(cursor, 0);
+        cursor = 99;
+        step_cursor_wrap(&mut cursor, 3, false);
+        assert_eq!(cursor, 2);
+
+        // Non-empty clamped delta (including out-of-bounds start)
+        cursor = 1;
+        step_cursor_clamped(&mut cursor, 5, 10);
+        assert_eq!(cursor, 4);
+        step_cursor_clamped(&mut cursor, 5, -10);
+        assert_eq!(cursor, 0);
+        cursor = 99;
+        step_cursor_clamped(&mut cursor, 5, -2);
+        assert_eq!(cursor, 2);
+    }
+
+    #[test]
+    fn help_modal_scrolls_and_closes() {
+        let tr = I18n::load(Some("en"));
+        let dir =
+            std::env::temp_dir().join(format!("wallhaven-dl-mod-help-{}", std::process::id()));
+        let (mut app, _rx) =
+            TuiApp::new_for_test(Picker::from_fontsize((8, 16)), false, vec![], vec![], dir);
+        let mut pending_key = None;
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('?'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Help(0)));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('j'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Help(1)));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::PageDown, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Help(6)));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('k'), KeyEventKind::Repeat),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Help(5)));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::PageUp, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Help(0)));
+
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Esc, KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(app.mode, AppMode::Browse));
+    }
+
+    #[test]
+    fn text_inputs_ignore_ctrl_and_alt_modified_chars() {
+        let tr = I18n::load(Some("en"));
+        let dir =
+            std::env::temp_dir().join(format!("wallhaven-dl-mod-mods-{}", std::process::id()));
+        let (mut app, _rx) =
+            TuiApp::new_for_test(Picker::from_fontsize((8, 16)), false, vec![], vec![], dir);
+        let mut pending_key = None;
+
+        // SearchInput ignores Ctrl/Alt chars
+        app.mode = AppMode::SearchInput(String::new());
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            key_evt(KeyCode::Char('x'), KeyEventKind::Press),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(&app.mode, AppMode::SearchInput(s) if s == "x"));
+
+        // Onboarding custom_input & editing_api_key ignore Ctrl/Alt chars
+        app.open_settings_wizard();
+        if let AppMode::Onboarding(ref mut wiz) = app.mode {
+            wiz.custom_input = Some(String::new());
+        }
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.custom_input.as_deref() == Some("")
+        ));
+
+        if let AppMode::Onboarding(ref mut wiz) = app.mode {
+            wiz.custom_input = None;
+            wiz.editing_api_key = Some(String::new());
+        }
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+            &mut pending_key,
+            &tr,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+            &mut pending_key,
+            &tr,
+        );
+        assert!(matches!(
+            &app.mode,
+            AppMode::Onboarding(w) if w.editing_api_key.as_deref() == Some("")
+        ));
     }
 }

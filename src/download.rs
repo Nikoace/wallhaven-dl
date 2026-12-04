@@ -161,6 +161,103 @@ pub fn thumb_cache_path(cache_dir: &Path, item: &WallpaperInfo) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::ThumbsInfo;
+    use std::env;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    const MOCK_IO_TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("wallhaven-dl-dl-test-{}-{}", tag, process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn accept_with_timeout(listener: &TcpListener, timeout: Duration) -> Option<TcpStream> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return Some(stream),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn read_http_request(stream: &mut TcpStream, timeout: Duration) -> String {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    data.extend_from_slice(&chunk[..n]);
+                    if data.windows(4).any(|w| w == b"\r\n\r\n") || data.len() >= 16384 {
+                        break;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    fn spawn_file_server(
+        routes: Vec<(&'static str, &'static str, Vec<u8>)>,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{}", addr);
+        let expected_requests = routes.len();
+        let handle = thread::spawn(move || {
+            for _ in 0..expected_requests {
+                let Some(mut stream) = accept_with_timeout(&listener, MOCK_IO_TIMEOUT) else {
+                    break;
+                };
+                let req = read_http_request(&mut stream, MOCK_IO_TIMEOUT);
+                let req_path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let (status, body) = routes
+                    .iter()
+                    .find(|(path, _, _)| *path == req_path)
+                    .map(|(_, status, body)| (*status, body.as_slice()))
+                    .unwrap_or(("404 Not Found", b"not found".as_slice()));
+                let header = format!(
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    status,
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+        (base, handle)
+    }
 
     #[test]
     fn safe_component_strips_path_traversal_and_dots() {
@@ -170,21 +267,137 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_filename_respects_file_type() {
+    fn wallpaper_filename_and_thumb_url_cover_all_variants() {
         let png = WallpaperInfo {
             id: "xyz99".to_string(),
             resolution: "2560x1440".to_string(),
             file_type: "image/png".to_string(),
+            thumbs: ThumbsInfo {
+                large: "https://th/lg.jpg".to_string(),
+                original: "https://th/orig.jpg".to_string(),
+            },
             ..Default::default()
         };
         assert_eq!(png.filename(), "wallhaven-xyz99-2560x1440.png");
+        assert_eq!(png.thumb_url(), Some("https://th/lg.jpg"));
+
+        let webp = WallpaperInfo {
+            id: "w1".to_string(),
+            resolution: "1920x1080".to_string(),
+            file_type: "image/webp".to_string(),
+            thumbs: ThumbsInfo {
+                large: String::new(),
+                original: "https://th/orig.jpg".to_string(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(webp.filename(), "wallhaven-w1-1920x1080.webp");
+        assert_eq!(webp.thumb_url(), Some("https://th/orig.jpg"));
 
         let jpg = WallpaperInfo {
-            id: "xyz99".to_string(),
+            id: "j1".to_string(),
             resolution: "1920x1080".to_string(),
             file_type: "image/jpeg".to_string(),
             ..Default::default()
         };
-        assert_eq!(jpg.filename(), "wallhaven-xyz99-1920x1080.jpg");
+        assert_eq!(jpg.filename(), "wallhaven-j1-1920x1080.jpg");
+        assert_eq!(jpg.thumb_url(), None);
+    }
+
+    #[test]
+    fn download_to_file_atomic_mode_and_error_cleanup() {
+        let dir = temp_dir("atomic");
+        let agent = ureq::AgentBuilder::new().build();
+
+        let empty_dest = dir.join("empty.jpg");
+        assert!(download_to_file(&agent, "", &empty_dest, None).is_err());
+        assert!(!empty_dest.exists());
+
+        let (base, handle) = spawn_file_server(vec![
+            ("/ok", "200 OK", b"fake-jpeg-bytes".to_vec()),
+            ("/err", "500 Internal Server Error", b"fail".to_vec()),
+            ("/rename-fail", "200 OK", b"part-cleanup-bytes".to_vec()),
+        ]);
+
+        let ok_dest = dir.join("thumb.jpg");
+        download_to_file(&agent, &format!("{}/ok", base), &ok_dest, Some(0o600)).unwrap();
+        assert_eq!(fs::read(&ok_dest).unwrap(), b"fake-jpeg-bytes");
+        let mode = fs::metadata(&ok_dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let fail_dest = dir.join("broken.jpg");
+        assert!(download_to_file(&agent, &format!("{}/err", base), &fail_dest, None).is_err());
+        assert!(!fail_dest.exists());
+
+        // Exercise failure AFTER `.part` creation: HTTP 200 writes the `.part` file,
+        // then `fs::rename` fails because `dest_path` is an existing directory.
+        let dir_dest = dir.join("existing-dir");
+        fs::create_dir(&dir_dest).unwrap();
+        assert!(
+            download_to_file(&agent, &format!("{}/rename-fail", base), &dir_dest, None).is_err()
+        );
+        assert!(dir_dest.is_dir());
+
+        let leftover_parts: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftover_parts.is_empty());
+
+        handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_wallpapers_parallel_preserves_index_order() {
+        let dir = temp_dir("parallel");
+        let agent = ureq::AgentBuilder::new().build();
+        let (base, handle) = spawn_file_server(vec![
+            ("/1", "200 OK", b"img-a".to_vec()),
+            ("/2", "200 OK", b"img-b".to_vec()),
+            ("/3", "200 OK", b"img-c".to_vec()),
+        ]);
+
+        let items = vec![
+            WallpaperInfo {
+                id: "aaa".to_string(),
+                resolution: "1920x1080".to_string(),
+                file_type: "image/jpeg".to_string(),
+                path: format!("{}/1", base),
+                ..Default::default()
+            },
+            WallpaperInfo {
+                id: "bbb".to_string(),
+                resolution: "1920x1080".to_string(),
+                file_type: "image/png".to_string(),
+                path: format!("{}/2", base),
+                ..Default::default()
+            },
+            WallpaperInfo {
+                id: "ccc".to_string(),
+                resolution: "1920x1080".to_string(),
+                file_type: "image/webp".to_string(),
+                path: format!("{}/3", base),
+                ..Default::default()
+            },
+        ];
+
+        let results = download_wallpapers_parallel(&agent, &items, &dir);
+        assert_eq!(results.len(), 3);
+        let expected = [
+            (0usize, "wallhaven-aaa-1920x1080.jpg", b"img-a".as_slice()),
+            (1usize, "wallhaven-bbb-1920x1080.png", b"img-b".as_slice()),
+            (2usize, "wallhaven-ccc-1920x1080.webp", b"img-c".as_slice()),
+        ];
+        for ((idx, res), (exp_idx, exp_name, exp_bytes)) in results.iter().zip(expected.iter()) {
+            assert_eq!(idx, exp_idx);
+            let path = res.as_ref().expect("download should succeed");
+            assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(*exp_name));
+            assert_eq!(fs::read(path).unwrap(), *exp_bytes);
+        }
+
+        handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

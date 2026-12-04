@@ -133,7 +133,7 @@ impl WallpaperBackend {
 #[derive(Parser, Debug)]
 #[command(name = "wallhaven-dl", version, about)]
 pub struct Args {
-    /// Preview high-res thumbnails inside Kitty terminal and select interactively
+    /// Launch interactive full-screen TUI preview (Kitty/Sixel/iTerm2/Halfblocks)
     #[arg(short = 'p', long)]
     pub preview: bool,
 
@@ -642,6 +642,25 @@ mod tests {
         let args = parse(&["wallhaven-dl", "-T", "-q", "anime"]);
         assert!(args.match_theme);
         assert_eq!(args.query.as_deref(), Some("anime"));
-        assert!(resolve_settings(&args, &AppConfig::default(), false).is_ok());
+        let resolved = resolve_settings(&args, &AppConfig::default(), false).unwrap();
+        assert_eq!(resolved.sorting, Sorting::Toplist);
+        assert_eq!(resolved.purity, "100");
+        assert_eq!(resolved.categories, "110");
+    }
+
+    #[test]
+    fn backend_cmd_auto_selected_when_apply_cmd_passed_and_config_parsers_validate() {
+        let args = parse(&["wallhaven-dl", "--apply-cmd", "swaybg -i {path}"]);
+        let resolved = resolve_settings(&args, &AppConfig::default(), false).unwrap();
+        assert_eq!(resolved.apply_opts.backend, WallpaperBackend::Cmd);
+        assert_eq!(
+            resolved.apply_opts.apply_cmd.as_deref(),
+            Some("swaybg -i {path}")
+        );
+
+        assert!(Sorting::from_config_str("bogus").is_err());
+        assert!(TopRange::from_config_str("99y").is_err());
+        assert!(Order::from_config_str("sideways").is_err());
+        assert!(WallpaperBackend::from_config_str("unknown").is_err());
     }
 }

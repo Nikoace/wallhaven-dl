@@ -8,9 +8,9 @@ A fast, lightweight Wallhaven wallpaper browser, downloader & dynamic wallpaper 
 
 - **Full-Screen Interactive TUI (default on TTY & `-p`/`--preview`)**:
   - **Multi-Protocol Image Rendering**: Auto-detects **Kitty**, **Sixel**, and **iTerm2** for HD graphics without requiring external `kitten`; gracefully falls back to **Unicode truecolor halfblocks** + 5-color palette swatches on non-graphics terminals (Alacritty, tmux, SSH), plus `o` to open in an external viewer/browser (`imv`/`feh`/`xdg-open`).
-  - **First-Run Setup Wizard**: Selectable bilingual positive preference tags, negative blocklist tags, resolution/ratio, AI filter, wallpaper backend, and optional API key (re-open anytime with `s`).
-  - **Quick Tag Tabs & Local Gallery**: Selected positive tags appear as top quick-switch tabs (`[All]`, per-tag tabs, `[Local]` gallery with apply/delete/undo rollback).
-  - **Split & Grid Views (`v`)**: Split view (list + large preview + color palette) by default; toggle 2x2 / 3x2 thumbnail grid view on HD graphics terminals.
+  - **First-Run Setup Wizard**: Selectable & searchable (`/`) bilingual catalog of 130+ Wallhaven positive preference tags across 10 categories (People & Beauty, Anime, Games, Nature, Sci-Fi, etc.), negative blocklist tags, resolution/ratio, AI filter, wallpaper backend, and optional API key (re-open anytime with `s`).
+  - **Quick Tag Picker (`t`), Top Tabs & Local Gallery**: Clean top tab bar (`[Top]`, `[Hot]`, `[Local]`, plus pinned preference tag tabs); press `t` anytime to live-search the local tag catalog by English, Chinese, or category name, open a tag immediately, or pin/unpin it to the top tab bar (`Tab`). Local gallery supports apply/delete/undo rollback.
+  - **Split, Grid & Fullscreen Views (`v`, `f`/`Space`, `H`)**: Split view (list + large preview + color palette) by default; press `v` to cycle Split -> Grid (2x2 / 3x2 on HD graphics terminals) -> Fullscreen (Split <-> Fullscreen on non-HD terminals), `f` or `Space` to toggle Fullscreen directly, and `H` to load an on-demand HD preview.
   - **Non-Blocking Async Worker**: Background threads handle search, thumbnail decoding, and downloads so scrolling never freezes the UI.
 - **System Theme Color Matching (`-T` / `--match-theme`)**: Automatically extracts the active color palette from your desktop/terminal theme (`WALLHAVEN_THEME_COLOR`, Omarchy, Kitty, Hyprland, Pywal/Wallust, Waybar), snaps it to the closest Wallhaven official palette color, and ranks candidates by color similarity. Composes freely with `-q`.
 - **Custom Blocklist (`--block-id` / `--block-tag` / `--exclude` / TUI `b`)**: Block unwanted wallpaper IDs (filtered client-side & in offline local mode) and unwanted tags/keywords (injected server-side via Wallhaven `-tag` syntax). Persisted cleanly in `$XDG_CONFIG_HOME/wallhaven-dl/blocklist.toml` and merged with `[blocklist]` in `config.toml`.
@@ -42,7 +42,7 @@ An AUR binary package template is also included at `packaging/arch/PKGBUILD.bin`
 
 | Short | Long | Description |
 | :--- | :--- | :--- |
-| `-p` | `--preview` | Preview thumbnails in Kitty with interactive selection, pagination & blocking |
+| `-p` | `--preview` | Launch interactive full-screen TUI (Kitty/Sixel/iTerm2/Halfblocks) with search, pagination & blocking |
 | `-a` | `--apply` | Apply the downloaded wallpaper immediately |
 | `-q` | `--query <Q>` | Search keyword |
 | `-n` | `--limit <N>` | Number of wallpapers to fetch/preview (default: 5, >= 1) |
@@ -89,6 +89,7 @@ An AUR binary package template is also included at `packaging/arch/PKGBUILD.bin`
 Optional persistent defaults can be placed at `$XDG_CONFIG_HOME/wallhaven-dl/config.toml` (fallback `~/.config/wallhaven-dl/config.toml`). CLI flags always override config values.
 
 ```toml
+positive_tags = ["anime", "cyberpunk"]
 output = "~/Pictures/Wallpapers"
 limit = 5
 sorting = "toplist"
